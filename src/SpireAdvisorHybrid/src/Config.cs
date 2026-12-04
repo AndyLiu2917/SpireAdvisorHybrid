@@ -57,6 +57,7 @@ public sealed class Config
     [JsonPropertyName("background_keep_alive")] public bool BackgroundKeepAlive { get; set; } = true;
 
     // ---- Hybrid CombatSolver Settings (015 Live Hybrid Mod) ----
+    [JsonPropertyName("hybrid_auto_combat")] public bool HybridAutoCombat { get; set; } = false;
     [JsonPropertyName("hybrid_route_mode")] public string HybridRouteMode { get; set; } = "all";
     [JsonPropertyName("hybrid_info_mode")] public string HybridInfoMode { get; set; } = "oracle";
     [JsonPropertyName("hybrid_potion_policy")] public string HybridPotionPolicy { get; set; } = "protect_nonboss";
@@ -151,6 +152,7 @@ public sealed class Config
         AutoplayDelayMenuStartMs = d.AutoplayDelayMenuStartMs;
         AutoplayHoverClearMs = d.AutoplayHoverClearMs;
         AutoplayDoubleClickGuardMs = d.AutoplayDoubleClickGuardMs;
+        HybridAutoCombat = d.HybridAutoCombat;
         HybridRouteMode = d.HybridRouteMode;
         HybridInfoMode = d.HybridInfoMode;
         HybridPotionPolicy = d.HybridPotionPolicy;

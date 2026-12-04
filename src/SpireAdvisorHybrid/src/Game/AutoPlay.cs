@@ -35,6 +35,7 @@ namespace SpireAdvisorHybrid.Game;
 public sealed class AutoPlay
 {
     public bool Enabled { get; set; }
+    public bool CombatAutoEnabled { get; set; }
     public bool AutoRestart { get; set; }
     public string Character { get; set; } = "AUTO";
     public int Ascension { get; set; } = -1;
@@ -99,6 +100,12 @@ public sealed class AutoPlay
     /// <summary>Applies live configuration changes (e.g. from the in-game settings panel) immediately.</summary>
     public void ApplyConfig(Config cfg)
     {
+        bool prevCombatAuto = CombatAutoEnabled;
+        CombatAutoEnabled = cfg.HybridAutoCombat;
+        if (prevCombatAuto && !CombatAutoEnabled && !Enabled)
+        {
+            ResetPending();
+        }
         bool prevAutoRestart = AutoRestart;
         AutoRestart = cfg.AutoplayAutoRestart;
         if (!prevAutoRestart && AutoRestart)
@@ -143,14 +150,21 @@ public sealed class AutoPlay
 
     private void TripCircuitBreaker(string reasonZh, string reasonEn)
     {
-        Enabled = false;
+        if (Enabled)
+        {
+            Enabled = false;
+        }
+        else if (CombatAutoEnabled)
+        {
+            CombatAutoEnabled = false;
+        }
         ResetPending();
         string msg = Labels.Chinese ? reasonZh : reasonEn;
         Log.Warn("autoplay paused: " + msg);
         OnAutoPaused?.Invoke(msg);
     }
 
-    public void Tick(AdvisorLoop loop, double nowMs, bool paused = false)
+    public void Tick(AdvisorLoop loop, double nowMs, bool paused = false, bool combatOnlyPaused = false)
     {
         _lastTickMs = nowMs;
 
@@ -167,21 +181,23 @@ public sealed class AutoPlay
             _lastRunAscension = Math.Clamp(observedRun.AscensionLevel, 0, 10);
         }
 
-        if (!Enabled)
+        bool fullAuto = Enabled;
+        bool combatOnly = !Enabled && CombatAutoEnabled;
+        if (!fullAuto && !combatOnly)
         {
             ResetPending();
             _hasMousePos = false;
             _lastClearedHoverControl = null;
             return;
         }
-        if (paused)
+        if ((fullAuto && paused) || (combatOnly && combatOnlyPaused))
         {
             _pendingSig = 0;
             _menuSeenMs = -1;
             _simpleCardsViewSeenMs = -1;
             return;
         }
-        if (HoverClearMs > 0)
+        if (HoverClearMs > 0 && (fullAuto || MegaCrit.Sts2.Core.Combat.CombatManager.Instance.IsInProgress))
         {
             UpdateHoverHygiene(nowMs);
         }
@@ -190,8 +206,8 @@ public sealed class AutoPlay
             return;
         }
 
-        // Auto-dismiss first-time tutorial modals (NFtue) ONLY while AutoPlay is enabled, via normal button ForceClick.
-        if (NModalContainer.Instance?.OpenModal is NFtue && nowMs - _lastFtueDismissMs >= 600)
+        // Auto-dismiss first-time tutorial modals (NFtue) ONLY while full AutoPlay is enabled, via normal button ForceClick.
+        if (fullAuto && NModalContainer.Instance?.OpenModal is NFtue && nowMs - _lastFtueDismissMs >= 600)
         {
             if (Assist.TryDismissFtueModal())
             {
@@ -219,7 +235,7 @@ public sealed class AutoPlay
             _pendingSig = 0;
             _menuSeenMs = -1;
             _openedShopInventory = null;
-            if (!AutoRestart || ReferenceEquals(_handledGameOverRun, run))
+            if (!fullAuto || !AutoRestart || ReferenceEquals(_handledGameOverRun, run))
             {
                 return;
             }
@@ -244,6 +260,11 @@ public sealed class AutoPlay
         {
             _openedShopInventory = null;
             _pendingSig = 0;
+            if (!fullAuto)
+            {
+                _menuSeenMs = -1;
+                return;
+            }
             NMainMenu? mm = NGame.Instance?.MainMenu;
             bool mainMenuClean = mm != null
                 && GodotObject.IsInstanceValid(mm)
@@ -305,7 +326,8 @@ public sealed class AutoPlay
 
         // Auto-dismiss read-only card summary capstones (e.g. Pandora's Box NSimpleCardsViewScreen)
         // after a watchable showcase delay so players see the transformed cards without stalling Auto-Play.
-        if (NCapstoneContainer.Instance?.CurrentCapstoneScreen is NSimpleCardsViewScreen cardsView
+        if (fullAuto
+            && NCapstoneContainer.Instance?.CurrentCapstoneScreen is NSimpleCardsViewScreen cardsView
             && GodotObject.IsInstanceValid(cardsView))
         {
             _pendingSig = 0;
@@ -351,6 +373,13 @@ public sealed class AutoPlay
 
         Decision d = scan.Decision;
 
+        // 仅开启「求解器自动战斗」时，只自动执行当前由求解器接管的战斗决策（含战内选牌与确认），战外绝不自动点击
+        if (combatOnly && !loop.IsSolverOwningCombatDecision(d))
+        {
+            _pendingSig = 0;
+            return;
+        }
+
         if (loop.IsCombatAutoPlayBlocked(d))
         {
             _pendingSig = 0;
@@ -359,7 +388,8 @@ public sealed class AutoPlay
 
         // Ancient dialogue (e.g. Neow) fast advance: click the dialogue hitbox with short ~350ms pacing
         // WITHOUT recording _lastExecSig so multi-line introductions never stall for DoubleClickGuardMs per line.
-        if (d.Kind == DecisionKind.Event
+        if (fullAuto
+            && d.Kind == DecisionKind.Event
             && NRun.Instance?.EventRoom is NEventRoom evRoom && GodotObject.IsInstanceValid(evRoom)
             && evRoom.Layout is NAncientEventLayout anc && GodotObject.IsInstanceValid(anc)
             && anc._dialogueHitbox is NClickableControl hit && GodotObject.IsInstanceValid(hit)

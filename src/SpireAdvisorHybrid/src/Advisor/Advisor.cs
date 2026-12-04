@@ -122,6 +122,30 @@ public sealed class AdvisorLoop : IDisposable
         }
     }
 
+    public bool IsSolverOwningCombatDecision(Decision d)
+    {
+        bool isCombatDecision = d.Kind == DecisionKind.Combat
+            || (d.Kind == DecisionKind.CardSelect && MegaCrit.Sts2.Core.Combat.CombatManager.Instance.IsInProgress);
+        return isCombatDecision
+            && _hybrid.IsRoutedToSolver
+            && _hybrid.State != LiveHybridState.Fallback;
+    }
+
+    private bool IsCombatAutoActiveNow()
+    {
+        if (!MegaCrit.Sts2.Core.Combat.CombatManager.Instance.IsInProgress)
+        {
+            return false;
+        }
+        if (_autoPlay.Enabled)
+        {
+            return true;
+        }
+        return _autoPlay.CombatAutoEnabled
+            && _hybrid.IsRoutedToSolver
+            && _hybrid.State != LiveHybridState.Fallback;
+    }
+
     public bool IsCombatAutoPlayBlocked(Decision d)
     {
         bool isCombatDecision = d.Kind == DecisionKind.Combat
@@ -223,6 +247,10 @@ public sealed class AdvisorLoop : IDisposable
             server);
         _autoPlay.OnAutoPaused = msg =>
         {
+            if (!_autoPlay.CombatAutoEnabled && _cfg.HybridAutoCombat)
+            {
+                _cfg.HybridAutoCombat = false;
+            }
             _autoPlayWarning = msg;
             RefreshBackgroundGuard();
             _settings.RefreshFromConfig();
@@ -274,10 +302,9 @@ public sealed class AdvisorLoop : IDisposable
             "fast" => 1.5,
             _ => 1.0,
         };
-        bool shouldBoost = _autoPlay.Enabled
+        bool shouldBoost = IsCombatAutoActiveNow()
             && !_settings.Visible
-            && target > 1.01
-            && MegaCrit.Sts2.Core.Combat.CombatManager.Instance.IsInProgress;
+            && target > 1.01;
         if (shouldBoost)
         {
             if (Math.Abs(Engine.TimeScale - target) > 0.01)
@@ -303,7 +330,7 @@ public sealed class AdvisorLoop : IDisposable
 
     private void RefreshBackgroundGuard()
     {
-        BackgroundGuard.SetActive(_cfg.BackgroundKeepAlive && _autoPlay.Enabled);
+        BackgroundGuard.SetActive(_cfg.BackgroundKeepAlive && (_autoPlay.Enabled || _autoPlay.CombatAutoEnabled));
     }
 
     private static Key ParseKeyOrDefault(string? name, Key fallback) =>
@@ -337,9 +364,8 @@ public sealed class AdvisorLoop : IDisposable
             }
             if (now >= _nextScan)
             {
-                bool instantCombat = _autoPlay.Enabled
-                    && string.Equals(_cfg.HybridCombatSpeed, "instant", StringComparison.OrdinalIgnoreCase)
-                    && MegaCrit.Sts2.Core.Combat.CombatManager.Instance.IsInProgress;
+                bool instantCombat = IsCombatAutoActiveNow()
+                    && string.Equals(_cfg.HybridCombatSpeed, "instant", StringComparison.OrdinalIgnoreCase);
                 _nextScan = instantCombat ? now : now + _cfg.ScanIntervalMs;
                 Step(now);
                 didStep = true;
@@ -375,7 +401,7 @@ public sealed class AdvisorLoop : IDisposable
                 UpdateMismatchWarning();
                 ConnectionStatus(null);
             }
-            _autoPlay.Tick(this, now, paused: _settings.Visible || mismatchPaused || _modelSwitching);
+            _autoPlay.Tick(this, now, paused: _settings.Visible || mismatchPaused || _modelSwitching, combatOnlyPaused: _settings.Visible);
             UpdateCombatTimeScale();
             if (didStep)
             {
@@ -1482,11 +1508,13 @@ public sealed class AdvisorLoop : IDisposable
         string modePrefix = string.Equals(_liveSelectionMode, "manual", StringComparison.OrdinalIgnoreCase)
             ? (Labels.Chinese ? "[手动] " : "[Pin] ")
             : "";
-        string autoBadge = !_autoPlay.Enabled
-            ? ""
-            : _autoPlayMismatchPaused
+        string autoBadge = _autoPlay.Enabled
+            ? (_autoPlayMismatchPaused
                 ? (Labels.Chinese ? " · 自动暂停(不匹配)" : " · AUTO PAUSED")
-                : (Labels.Chinese ? " · 自动运行" : " · AUTO");
+                : (Labels.Chinese ? " · 自动运行" : " · AUTO"))
+            : _autoPlay.CombatAutoEnabled
+                ? (Labels.Chinese ? " · 自动战斗" : " · AUTO-COMBAT")
+                : "";
         string hybridBadge = $" · [{_cfg.HybridRouteMode.ToUpperInvariant()}]";
         if (!string.IsNullOrEmpty(modelLabel))
         {
@@ -1497,6 +1525,10 @@ public sealed class AdvisorLoop : IDisposable
             _hud.SetModel(_autoPlayMismatchPaused
                 ? (Labels.Chinese ? "自动暂停(不匹配)" : "AUTO PAUSED")
                 : (Labels.Chinese ? "自动运行" : "AUTO"));
+        }
+        else if (_autoPlay.CombatAutoEnabled)
+        {
+            _hud.SetModel(Labels.Chinese ? "自动战斗" : "AUTO-COMBAT");
         }
         else
         {

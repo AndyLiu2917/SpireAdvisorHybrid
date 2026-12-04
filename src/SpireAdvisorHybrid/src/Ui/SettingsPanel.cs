@@ -271,6 +271,14 @@ public sealed class SettingsPanel
         // ---- Section 1.5: Hybrid CombatSolver (015 Live Hybrid) ----
         AddSectionHeader(body, zh ? $"混合战斗求解器（CombatSolver · 快捷键 {_cfg.HybridCycleKey}）" : $"Hybrid CombatSolver (Hotkey {_cfg.HybridCycleKey})");
 
+        HBoxContainer hybridRow0 = new HBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
+        hybridRow0.AddThemeConstantOverride("separation", (int)(8 * _scale));
+        body.AddChild(hybridRow0);
+
+        AddTogglePill(hybridRow0, zh ? "求解器自动战斗（仅战斗内自动）" : "Solver Auto-Combat (Combat Only)",
+            () => _cfg.HybridAutoCombat,
+            v => { _cfg.HybridAutoCombat = v; NotifyChanged(immediateSave: true); });
+
         string[] routeModes = { "all", "normal_elite", "off" };
         HBoxContainer hybridRow1 = new HBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
         hybridRow1.AddThemeConstantOverride("separation", (int)(8 * _scale));

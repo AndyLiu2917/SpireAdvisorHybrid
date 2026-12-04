@@ -23,6 +23,7 @@
   "autoplay_auto_restart": false,
   "autoplay_character": "AUTO",
   "autoplay_ascension": -1,
+  "hybrid_auto_combat": false,
   "hybrid_route_mode": "all",
   "hybrid_info_mode": "oracle",
   "hybrid_potion_policy": "protect_nonboss",
