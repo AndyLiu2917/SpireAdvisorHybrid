@@ -1,0 +1,12 @@
+{
+  "id": "SpireAdvisorHybrid",
+  "name": "SpireAdvisorHybrid — SpireNet + CombatSolver",
+  "author": "SpireNet Hybrid",
+  "description": "Standalone zero-conflict hybrid mod for Slay the Spire 2 (v0.114.0): SpireNet v2.1 macro advisor outside combat + embedded CombatSolver v1.0.8 (012-FIX01) asynchronous combat solver inside combat. Zero RitsuLib dependency; read-only advisor overlay by default.",
+  "version": "1.7.3-hybrid.1",
+  "has_pck": false,
+  "has_dll": true,
+  "dependencies": [],
+  "affects_gameplay": false,
+  "min_game_version": "0.114.0"
+}

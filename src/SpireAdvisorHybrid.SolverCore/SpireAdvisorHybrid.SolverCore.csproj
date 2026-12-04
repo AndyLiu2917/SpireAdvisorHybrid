@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <AssemblyName>SpireAdvisorHybrid.SolverCore</AssemblyName>
+    <RootNamespace>SpireAdvisorHybrid.SolverCore</RootNamespace>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Deterministic>true</Deterministic>
+    <DebugType>portable</DebugType>
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+    <DefineConstants>$(DefineConstants);HEADLESS_SOLVER</DefineConstants>
+    <NoWarn>$(NoWarn);CS0162;CS0219;CS0414;CS0649;CS8600;CS8601;CS8602;CS8603;CS8604;CS8618;CS8625;CS9113</NoWarn>
+    <Sts2RefsDir Condition="'$(Sts2RefsDir)' == ''">..\..\refs</Sts2RefsDir>
+  </PropertyGroup>
+
+  <!-- 仅在编译期引用 sts2.publicized.dll，严禁引用 GodotSharp、0Harmony 或 STS2-RitsuLib -->
+  <ItemGroup>
+    <Reference Include="sts2">
+      <HintPath>$(Sts2RefsDir)\sts2.publicized.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+</Project>

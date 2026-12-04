@@ -1,0 +1,30 @@
+# .NET 构建输出与 IDE 缓存
+bin/
+obj/
+.vs/
+*.user
+*.suo
+*.pdb
+
+# Python 缓存
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# 游戏版权二进制（严禁提交到 Git）
+refs/*.dll
+
+# 大体积模型权重与运行产物
+models/
+*.pt
+dist/
+logs/
+scratch/
+*.log
+*.jsonl
+*.zip
+
+# 本机私有运行配置（仓库仅保留 config/spire_advisor_hybrid.default.json）
+spire_advisor_hybrid.json
+SpireAdvisor.config.json
