@@ -35,7 +35,10 @@
 3. 启动游戏，进入 Mod 管理器：
    - **关闭** 原版 `SpireAdvisor`（以及创意工坊 `CombatSolver`）；
    - **启用** `SpireAdvisorHybrid — SpireNet + CombatSolver` 并重启游戏；
-4. 首次启动会按界面提示自动引导下载便携 Python 环境与模型权重（也可手动将 `.pt` 权重放入本地 `models/` 目录并在 `F11` 设置面板切换）。
+4. **下载模型权重（必需，不含在压缩包内）**：
+   - 前往上游 [YuuLuo/spirenet Releases](https://github.com/YuuLuo/spirenet/releases) 下载对应角色的 `.pt` 模型权重文件；
+   - 在游戏内按 `F11` 打开设置面板，点击「📂 模型目录」将 `.pt` 文件放入即可（数秒内自动识别并启动，无需重启游戏）；
+5. **首次启动环境准备**：首次检测到模型后，Mod 会自动准备便携版 Python 环境并安装 `torch` / `numpy`（国内网络可能需要等待几分钟，请勿强行关闭游戏；完成后后续启动即秒开）。
 
 ---
 
