@@ -268,6 +268,10 @@ public sealed class SettingsPanel
             () => _cfg.BackgroundKeepAlive,
             v => { _cfg.BackgroundKeepAlive = v; NotifyChanged(immediateSave: true); });
 
+        AddTogglePill(toggleRow2, zh ? "顶栏实时胜率" : "Top-Bar Win Rate",
+            () => _cfg.ShowTopbarWinrate,
+            v => { _cfg.ShowTopbarWinrate = v; NotifyChanged(immediateSave: true); });
+
         // ---- Section 1.5: Hybrid CombatSolver (015 Live Hybrid) ----
         AddSectionHeader(body, zh ? $"混合战斗求解器（CombatSolver · 快捷键 {_cfg.HybridCycleKey}）" : $"Hybrid CombatSolver (Hotkey {_cfg.HybridCycleKey})");
 

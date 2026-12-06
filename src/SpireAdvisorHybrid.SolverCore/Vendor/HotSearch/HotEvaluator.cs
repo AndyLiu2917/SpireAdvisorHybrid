@@ -104,6 +104,9 @@ internal readonly struct HotFastSummary
     public readonly byte FeedCount;
     public readonly bool AllGrowthTargetsSatisfied;
     public readonly bool AllRelicTargetsSatisfied;
+    public readonly int ActiveRegenStacks;
+    public readonly ushort CombatGeneratedPotionMask;
+    public readonly HotSubtreeHazardFlags SubtreeHazardFlags;
 
     public HotFastSummary(
         int playerHp,
@@ -135,7 +138,10 @@ internal readonly struct HotFastSummary
         byte feedCount = 0,
         bool allGrowthTargetsSatisfied = true,
         bool allRelicTargetsSatisfied = true,
-        int potionInventoryCreditHp = 0)
+        int potionInventoryCreditHp = 0,
+        int activeRegenStacks = 0,
+        ushort combatGeneratedPotionMask = 0,
+        HotSubtreeHazardFlags subtreeHazardFlags = HotSubtreeHazardFlags.None)
     {
         PlayerHp = playerHp;
         PlayerMaxHp = playerMaxHp;
@@ -167,6 +173,9 @@ internal readonly struct HotFastSummary
         FeedCount = feedCount;
         AllGrowthTargetsSatisfied = allGrowthTargetsSatisfied;
         AllRelicTargetsSatisfied = allRelicTargetsSatisfied;
+        ActiveRegenStacks = activeRegenStacks;
+        CombatGeneratedPotionMask = combatGeneratedPotionMask;
+        SubtreeHazardFlags = subtreeHazardFlags;
     }
 
     public bool IsVictory => Outcome == HotCombatOutcome.Victory && PlayerHp > 0;
@@ -242,6 +251,15 @@ internal readonly struct HotIncumbentBound
     public readonly int BestZeroPotionBattleHpLost;
     public readonly int BestOverallBattleHpLost;
     public readonly int BestOverallPotionCount;
+    public readonly bool BestZeroPotionAllTargetsSatisfied;
+    public readonly bool BestOverallAllTargetsSatisfied;
+    public readonly int BestZeroPotionStrategyGoalHpCredit;
+    public readonly int BestZeroPotionStrategyGoalCount;
+    public readonly int BestOverallStrategyGoalHpCredit;
+    public readonly int BestOverallStrategyGoalCount;
+    public readonly bool HasCleanTheftIncumbent;
+    public readonly int BestZeroPotionEnemyHp;
+    public readonly int BestOverallEnemyHp;
 
     public HotIncumbentBound(
         bool hasCertifiedZeroPotionBound,
@@ -253,7 +271,16 @@ internal readonly struct HotIncumbentBound
         int bestOverallEndTurn,
         int bestZeroPotionBattleHpLost = int.MaxValue,
         int bestOverallBattleHpLost = int.MaxValue,
-        int bestOverallPotionCount = int.MaxValue)
+        int bestOverallPotionCount = int.MaxValue,
+        bool bestZeroPotionAllTargetsSatisfied = true,
+        bool bestOverallAllTargetsSatisfied = true,
+        int bestZeroPotionStrategyGoalHpCredit = 0,
+        int bestZeroPotionStrategyGoalCount = 0,
+        int bestOverallStrategyGoalHpCredit = 0,
+        int bestOverallStrategyGoalCount = 0,
+        bool hasCleanTheftIncumbent = false,
+        int bestZeroPotionEnemyHp = int.MaxValue,
+        int bestOverallEnemyHp = int.MaxValue)
     {
         HasCertifiedZeroPotionBound = hasCertifiedZeroPotionBound;
         BestZeroPotionHpDeltaCenti = bestZeroPotionHpDeltaCenti;
@@ -265,7 +292,38 @@ internal readonly struct HotIncumbentBound
         BestZeroPotionBattleHpLost = bestZeroPotionBattleHpLost;
         BestOverallBattleHpLost = bestOverallBattleHpLost;
         BestOverallPotionCount = bestOverallPotionCount;
+        BestZeroPotionAllTargetsSatisfied = bestZeroPotionAllTargetsSatisfied;
+        BestOverallAllTargetsSatisfied = bestOverallAllTargetsSatisfied;
+        BestZeroPotionStrategyGoalHpCredit = bestZeroPotionStrategyGoalHpCredit;
+        BestZeroPotionStrategyGoalCount = bestZeroPotionStrategyGoalCount;
+        BestOverallStrategyGoalHpCredit = bestOverallStrategyGoalHpCredit;
+        BestOverallStrategyGoalCount = bestOverallStrategyGoalCount;
+        HasCleanTheftIncumbent = hasCleanTheftIncumbent;
+        BestZeroPotionEnemyHp = bestZeroPotionEnemyHp;
+        BestOverallEnemyHp = bestOverallEnemyHp;
     }
+
+    public HotIncumbentBound WithCleanTheftIncumbent()
+        => new(
+            HasCertifiedZeroPotionBound,
+            BestZeroPotionHpDeltaCenti,
+            BestZeroPotionEndTurn,
+            HasCertifiedOverallBound,
+            BestOverallValueCenti,
+            BestOverallHpDeltaCenti,
+            BestOverallEndTurn,
+            BestZeroPotionBattleHpLost,
+            BestOverallBattleHpLost,
+            BestOverallPotionCount,
+            BestZeroPotionAllTargetsSatisfied,
+            BestOverallAllTargetsSatisfied,
+            BestZeroPotionStrategyGoalHpCredit,
+            BestZeroPotionStrategyGoalCount,
+            BestOverallStrategyGoalHpCredit,
+            BestOverallStrategyGoalCount,
+            hasCleanTheftIncumbent: true,
+            bestZeroPotionEnemyHp: BestZeroPotionEnemyHp,
+            bestOverallEnemyHp: BestOverallEnemyHp);
 
     public static HotIncumbentBound None => new(false, 0, 0, false, 0, 0, 0, int.MaxValue, int.MaxValue, int.MaxValue);
 }
@@ -346,6 +404,25 @@ internal readonly struct HotEvalLookup
     public readonly ushort BurnCardDefId;
     public readonly ushort DecayCardDefId;
     public readonly ushort BeckonCardDefId;
+    public readonly ushort BadLuckCardDefId;
+    public readonly ushort RegretCardDefId;
+    public readonly ushort InfectionCardDefId;
+    public readonly ushort ToxicCardDefId;
+    public readonly ushort WitherCardDefId;
+    public readonly ushort DoubtCardDefId;
+    public readonly ushort ShameCardDefId;
+    public readonly ushort DebtCardDefId;
+    public readonly ushort VoidCardDefId;
+    public readonly ushort EnthralledCardDefId;
+    public readonly ushort NormalityCardDefId;
+    public readonly bool HasAnyTurnEndHazardCard;
+    public readonly bool HasDoubtOrShameCard;
+    public readonly byte[] TurnEndHazardKind;
+    public readonly ushort FeelNoPainDefId;
+    public readonly ushort DarkEmbraceDefId;
+    public readonly bool HasCharonsAshes;
+    public readonly bool HasForgottenSoul;
+    public readonly byte JossPaperStateSlot;
     public readonly ushort FeedCardDefId;
     public readonly ushort HandOfGreedCardDefId;
     public readonly ushort LessonLearnedCardDefId;
@@ -360,6 +437,8 @@ internal readonly struct HotEvalLookup
     public readonly bool HasPaperPhrog;
     public readonly bool HasGoldPlatedCables;
     public readonly bool HasRunicPyramid;
+    public readonly bool HasPaelsTears;
+    public readonly bool HasIceCream;
     public readonly ushort WaterfallGiantDefId;
     public readonly ushort StratagemDefId;
     public readonly byte HexedAfflId;
@@ -447,9 +526,50 @@ internal readonly struct HotEvalLookup
         SovereignBladeDefId = rules.GetCardDefId(HotCustomCardId.SovereignBlade);
         TheHuntCardDefId = rules.GetCardDefId(HotCustomCardId.TheHunt);
         TheHuntPowerDefId = rules.GetPowerDefId(HotPowerId.TheHuntPower);
-        BurnCardDefId = rules.FindCardDefId("BURN");
-        DecayCardDefId = rules.FindCardDefId("DECAY");
-        BeckonCardDefId = rules.FindCardDefId("BECKON");
+        BurnCardDefId = ResolveCardDefId(rules, HotCustomCardId.Burn, "BURN");
+        DecayCardDefId = ResolveCardDefId(rules, HotCustomCardId.Decay, "DECAY");
+        BeckonCardDefId = ResolveCardDefId(rules, HotCustomCardId.Beckon, "BECKON");
+        BadLuckCardDefId = ResolveCardDefId(rules, HotCustomCardId.BadLuck, "BAD_LUCK");
+        RegretCardDefId = ResolveCardDefId(rules, HotCustomCardId.Regret, "REGRET");
+        InfectionCardDefId = ResolveCardDefId(rules, HotCustomCardId.Infection, "INFECTION");
+        ToxicCardDefId = ResolveCardDefId(rules, HotCustomCardId.Toxic, "TOXIC");
+        WitherCardDefId = ResolveCardDefId(rules, HotCustomCardId.Wither, "WITHER");
+        DoubtCardDefId = ResolveCardDefId(rules, HotCustomCardId.Doubt, "DOUBT");
+        ShameCardDefId = ResolveCardDefId(rules, HotCustomCardId.Shame, "SHAME");
+        DebtCardDefId = ResolveCardDefId(rules, HotCustomCardId.Debt, "DEBT");
+        VoidCardDefId = ResolveCardDefId(rules, HotCustomCardId.Void, "VOID");
+        EnthralledCardDefId = ResolveCardDefId(rules, HotCustomCardId.Enthralled, "ENTHRALLED");
+        NormalityCardDefId = ResolveCardDefId(rules, HotCustomCardId.Normality, "NORMALITY");
+        HasDoubtOrShameCard = DoubtCardDefId != 0 || ShameCardDefId != 0;
+        byte[] hazardKinds = new byte[rules.Cards.Length];
+        if (BurnCardDefId != 0 && BurnCardDefId < hazardKinds.Length) hazardKinds[BurnCardDefId] = 1;
+        if (DecayCardDefId != 0 && DecayCardDefId < hazardKinds.Length) hazardKinds[DecayCardDefId] = 2;
+        if (BeckonCardDefId != 0 && BeckonCardDefId < hazardKinds.Length) hazardKinds[BeckonCardDefId] = 3;
+        if (BadLuckCardDefId != 0 && BadLuckCardDefId < hazardKinds.Length) hazardKinds[BadLuckCardDefId] = 4;
+        if (RegretCardDefId != 0 && RegretCardDefId < hazardKinds.Length) hazardKinds[RegretCardDefId] = 5;
+        if (InfectionCardDefId != 0 && InfectionCardDefId < hazardKinds.Length) hazardKinds[InfectionCardDefId] = 6;
+        if (ToxicCardDefId != 0 && ToxicCardDefId < hazardKinds.Length) hazardKinds[ToxicCardDefId] = 7;
+        if (WitherCardDefId != 0 && WitherCardDefId < hazardKinds.Length) hazardKinds[WitherCardDefId] = 8;
+        if (DoubtCardDefId != 0 && DoubtCardDefId < hazardKinds.Length) hazardKinds[DoubtCardDefId] = 9;
+        if (ShameCardDefId != 0 && ShameCardDefId < hazardKinds.Length) hazardKinds[ShameCardDefId] = 10;
+        if (DebtCardDefId != 0 && DebtCardDefId < hazardKinds.Length) hazardKinds[DebtCardDefId] = 11;
+        TurnEndHazardKind = hazardKinds;
+        HasAnyTurnEndHazardCard = BurnCardDefId != 0
+            || DecayCardDefId != 0
+            || BeckonCardDefId != 0
+            || BadLuckCardDefId != 0
+            || RegretCardDefId != 0
+            || InfectionCardDefId != 0
+            || ToxicCardDefId != 0
+            || WitherCardDefId != 0
+            || DoubtCardDefId != 0
+            || ShameCardDefId != 0
+            || DebtCardDefId != 0;
+        FeelNoPainDefId = rules.GetPowerDefId(HotPowerId.FeelNoPainPower);
+        DarkEmbraceDefId = rules.GetPowerDefId(HotPowerId.DarkEmbracePower);
+        HasCharonsAshes = rules.HasRelic(HotRelicId.CharonsAshes);
+        HasForgottenSoul = rules.HasRelic(HotRelicId.ForgottenSoul);
+        JossPaperStateSlot = rules.HasRelic(HotRelicId.JossPaper) ? rules.GetRelicStateSlot(HotRelicId.JossPaper) : (byte)0xFF;
         FeedCardDefId = rules.FindCardDefId("FEED");
         HandOfGreedCardDefId = rules.FindCardDefId("HAND_OF_GREED");
         LessonLearnedCardDefId = rules.FindCardDefId("LESSON_LEARNED");
@@ -464,11 +584,20 @@ internal readonly struct HotEvalLookup
         HasPaperPhrog = rules.HasPaperPhrog;
         HasGoldPlatedCables = rules.HasRelic(HotRelicId.GoldPlatedCables);
         HasRunicPyramid = rules.HasRelic(HotRelicId.RunicPyramid);
+        HasPaelsTears = rules.HasRelic(HotRelicId.PaelsTears);
+        HasIceCream = rules.HasRelic(HotRelicId.IceCream);
         WaterfallGiantDefId = rules.GetMonsterDefId(HotMonsterId.WaterfallGiant);
         StratagemDefId = rules.GetPowerDefId(HotPowerId.StratagemPower);
         HexedAfflId = HexDefId != 0 ? rules.GetAfflictionDefId(HotAfflictionId.Hexed) : (byte)0;
         CardRoles = HotEvaluator.BuildCardRoles(rules);
         RolloutCardMeta = HotEvaluator.BuildRolloutCardMeta(rules, CardRoles);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ushort ResolveCardDefId(HotRules rules, HotCustomCardId cardId, string entry)
+    {
+        ushort id = rules.GetCardDefId(cardId);
+        return id != 0 ? id : rules.FindCardDefId(entry);
     }
 }
 
@@ -965,8 +1094,18 @@ internal static class HotEvaluator
 
     /// <summary>
     /// Stage 1: Zero-allocation scalar extraction straight from <see cref="CombatHotState"/>.
+    /// When <paramref name="rules"/> is supplied and <see cref="HotSearchPolicy.CanSubtreeBecomeBounded"/>
+    /// is active, either inherits <paramref name="inheritedParentHazards"/> in O(1) (clean-parent monotone
+    /// inheritance or conservative dirty-parent deferral with live O(1) guards merged) or runs the
+    /// zero-allocation per-subtree <see cref="HotSubtreeReachability.ScanStateHazards"/> scan.
     /// </summary>
-    public static HotFastSummary ExtractStage1(in CombatHotState s, in HotSearchPolicy policy)
+    public static HotFastSummary ExtractStage1(
+        in CombatHotState s,
+        in HotSearchPolicy policy,
+        HotColdSidecar? cold = null,
+        HotRules? rules = null,
+        HotSubtreeHazardFlags inheritedParentHazards = HotSubtreeHazardFlags.None,
+        bool allowLazySubtreeInherit = false)
     {
         int enemyHpSum = 0;
         int enemyBlockSum = 0;
@@ -1055,6 +1194,45 @@ internal static class HotEvaluator
         bool allGrowthSatisfied = !policy.HasPureGrowthTargets
             || policy.AreBoundedGrowthTargetsSatisfied(in s);
 
+        int activeRegenStacks = 0;
+        ushort regenDefId = policy.RegenPowerDefId;
+        if (regenDefId != 0)
+        {
+            int powerCount = s.PowerCount;
+            for (int i = 0; i < powerCount; i++)
+            {
+                ref readonly HotPower p = ref s.Powers[i];
+                if (p.OwnerSlot == 0 && p.PowerDefId == regenDefId)
+                    activeRegenStacks += p.Amount;
+            }
+        }
+
+        HotSubtreeHazardFlags subtreeHazards;
+        if (rules != null && policy.CanSubtreeBecomeBounded)
+        {
+            if (allowLazySubtreeInherit && (inheritedParentHazards & HotSubtreeHazardFlags.Scanned) != 0)
+            {
+                subtreeHazards = inheritedParentHazards;
+                if (activeRegenStacks > 0)
+                    subtreeHazards |= HotSubtreeHazardFlags.ActiveRegenPower | HotSubtreeHazardFlags.NonPotionHealOrMaxHp;
+                if (s.CombatGeneratedPotionMask != 0)
+                    subtreeHazards |= HotSubtreeHazardFlags.LiveCombatGeneratedPotion;
+                if ((s.ActiveHookMask & (ulong)HotHookMask.ModifyHealAmount) != 0)
+                    subtreeHazards |= HotSubtreeHazardFlags.ModifyHealHook;
+            }
+            else
+            {
+                subtreeHazards = HotSubtreeReachability.ScanStateHazards(
+                    in s, cold, rules, policy.HasSozu, policy.IgnoreLongTermRewards);
+            }
+        }
+        else
+        {
+            subtreeHazards = s.CombatGeneratedPotionMask != 0
+                ? HotSubtreeHazardFlags.LiveCombatGeneratedPotion
+                : HotSubtreeHazardFlags.None;
+        }
+
         return new HotFastSummary(
             playerHp: s.Player.CurrentHp,
             playerMaxHp: s.Player.MaxHp,
@@ -1085,14 +1263,234 @@ internal static class HotEvaluator
             feedCount: (byte)Math.Clamp((int)s.Growth[2], 0, byte.MaxValue),
             allGrowthTargetsSatisfied: allGrowthSatisfied,
             allRelicTargetsSatisfied: allRelicSatisfied,
-            potionInventoryCreditHp: HotPotionPolicy.InventoryCreditHp(in s, emptyPotionSlots, in policy));
+            potionInventoryCreditHp: HotPotionPolicy.InventoryCreditHp(in s, emptyPotionSlots, in policy),
+            activeRegenStacks: activeRegenStacks,
+            combatGeneratedPotionMask: s.CombatGeneratedPotionMask,
+            subtreeHazardFlags: subtreeHazards);
+    }
+
+    /// <summary>
+    /// Updates <paramref name="incumbent"/> monotonically from a clean hard-constraint-satisfying victory
+    /// <paramref name="key"/>. Shared by pass-internal <c>ProcessVictories</c> and cross-pass global coordinator
+    /// persistence so all stages, portfolio members, and suffix LNS jobs inherit the tightest sound bound.
+    /// </summary>
+    public static bool TryUpdateCertifiedIncumbent(
+        ref HotIncumbentBound incumbent,
+        in HotRouteKey key,
+        in HotSearchPolicy policy)
+    {
+        if (!key.Won || !key.Survives || key.DeathSaveUseCount != 0 || !key.HasCentiPrecision)
+            return false;
+        if (!HotPotionPolicy.SatisfiesHardConstraints(in key, in policy))
+            return false;
+
+        bool cleanTheft = policy.TheftPolicy != SolverTheftPolicy.PreserveResources
+            || (key.OutstandingStolen == 0 && !key.ForfeitsGold);
+        if (!cleanTheft)
+            return false;
+
+        bool newCleanTheft = policy.TheftPolicy == SolverTheftPolicy.PreserveResources
+            || incumbent.HasCleanTheftIncumbent;
+
+        bool canUpdateHpBounds = !policy.HasForcedDirectives
+            && (HotEconomicUpperBounds.CanComputeNodeUpperBound(in policy, allowPaidOptionalPotions: false)
+                || policy.CanSubtreeBecomeBounded);
+
+        if (!canUpdateHpBounds)
+        {
+            if (newCleanTheft && !incumbent.HasCleanTheftIncumbent)
+            {
+                incumbent = incumbent.WithCleanTheftIncumbent();
+                return true;
+            }
+            return false;
+        }
+
+        bool zHas = incumbent.HasCertifiedZeroPotionBound;
+        int zHpDelta = incumbent.BestZeroPotionHpDeltaCenti;
+        int zBattleHpLost = zHas ? incumbent.BestZeroPotionBattleHpLost : int.MaxValue;
+        int zTurn = incumbent.BestZeroPotionEndTurn;
+        int zEnemyHp = zHas ? incumbent.BestZeroPotionEnemyHp : int.MaxValue;
+        bool zAllTargets = incumbent.BestZeroPotionAllTargetsSatisfied;
+        int zGoalHp = incumbent.BestZeroPotionStrategyGoalHpCredit;
+        int zGoalCount = incumbent.BestZeroPotionStrategyGoalCount;
+
+        bool oHas = incumbent.HasCertifiedOverallBound;
+        long oValue = incumbent.BestOverallValueCenti;
+        int oHpDelta = incumbent.BestOverallHpDeltaCenti;
+        int oBattleHpLost = oHas ? incumbent.BestOverallBattleHpLost : int.MaxValue;
+        int oPotionCount = oHas ? incumbent.BestOverallPotionCount : int.MaxValue;
+        int oTurn = incumbent.BestOverallEndTurn;
+        int oEnemyHp = oHas ? incumbent.BestOverallEnemyHp : int.MaxValue;
+        bool oAllTargets = incumbent.BestOverallAllTargetsSatisfied;
+        int oGoalHp = incumbent.BestOverallStrategyGoalHpCredit;
+        int oGoalCount = incumbent.BestOverallStrategyGoalCount;
+
+        bool changed = newCleanTheft && !incumbent.HasCleanTheftIncumbent;
+
+        if (key.OptionalPaidPotionCount == 0 && key.ExplicitPotionCount == 0)
+        {
+            if (!zHas
+                || key.NetPersistentHpDeltaCenti > zHpDelta
+                || (key.NetPersistentHpDeltaCenti == zHpDelta
+                    && (key.StrategyGoalHpCredit > zGoalHp
+                        || (key.StrategyGoalHpCredit == zGoalHp
+                            && (key.StrategyGoalCount > zGoalCount
+                                || (key.StrategyGoalCount == zGoalCount
+                                    && (key.ProjectedBattleHpLost < zBattleHpLost
+                                        || (key.ProjectedBattleHpLost == zBattleHpLost
+                                            && (key.CombatEndedTurn < zTurn
+                                                || (key.CombatEndedTurn == zTurn && key.EnemyHp < zEnemyHp))))))))))
+            {
+                zHas = true;
+                zHpDelta = key.NetPersistentHpDeltaCenti;
+                zBattleHpLost = key.ProjectedBattleHpLost;
+                zTurn = key.CombatEndedTurn;
+                zEnemyHp = key.EnemyHp;
+                zAllTargets = key.AllStrategyTargetsSatisfied;
+                zGoalHp = key.StrategyGoalHpCredit;
+                zGoalCount = key.StrategyGoalCount;
+                changed = true;
+            }
+        }
+
+        long vCenti = (long)key.NetPersistentHpDeltaCenti - key.NetPotionOpportunityCostCenti;
+        if (!oHas
+            || vCenti > oValue
+            || (vCenti == oValue && key.NetPersistentHpDeltaCenti > oHpDelta)
+            || (vCenti == oValue
+                && key.NetPersistentHpDeltaCenti == oHpDelta
+                && (key.StrategyGoalHpCredit > oGoalHp
+                    || (key.StrategyGoalHpCredit == oGoalHp
+                        && (key.StrategyGoalCount > oGoalCount
+                            || (key.StrategyGoalCount == oGoalCount
+                                && (key.ProjectedBattleHpLost < oBattleHpLost
+                                    || (key.ProjectedBattleHpLost == oBattleHpLost
+                                        && (key.ProjectedBattlePotionCount < oPotionCount
+                                            || (key.ProjectedBattlePotionCount == oPotionCount
+                                                && (key.CombatEndedTurn < oTurn
+                                                    || (key.CombatEndedTurn == oTurn && key.EnemyHp < oEnemyHp))))))))))))
+        {
+            oHas = true;
+            oValue = vCenti;
+            oHpDelta = key.NetPersistentHpDeltaCenti;
+            oBattleHpLost = key.ProjectedBattleHpLost;
+            oPotionCount = key.ProjectedBattlePotionCount;
+            oTurn = key.CombatEndedTurn;
+            oEnemyHp = key.EnemyHp;
+            oAllTargets = key.AllStrategyTargetsSatisfied;
+            oGoalHp = key.StrategyGoalHpCredit;
+            oGoalCount = key.StrategyGoalCount;
+            changed = true;
+        }
+
+        if (changed)
+        {
+            incumbent = new HotIncumbentBound(
+                zHas, zHpDelta, zTurn,
+                oHas, oValue, oHpDelta, oTurn,
+                zBattleHpLost, oBattleHpLost, oPotionCount,
+                zAllTargets, oAllTargets,
+                zGoalHp, zGoalCount,
+                oGoalHp, oGoalCount,
+                newCleanTheft,
+                zEnemyHp, oEnemyHp);
+        }
+
+        return changed;
+    }
+
+    /// <summary>
+    /// Fast check whether <paramref name="bound"/> holds any certified victory incumbent capable of pruning.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool HasActiveCertifiedIncumbent(in HotIncumbentBound bound)
+        => bound.HasCertifiedOverallBound || bound.HasCertifiedZeroPotionBound || bound.HasCleanTheftIncumbent;
+
+    /// <summary>
+    /// Strict Step 1–9 dominance test comparing a certified <see cref="HotTrackUpperBound"/> (such as a
+    /// forced-<c>EndTurn</c> 1-turn lookahead bound) against a frozen <see cref="HotIncumbentBound"/>.
+    /// Never prunes on a Step 9 turn tie, preserving <c>RecordPruneThreshold</c> L2 ledger soundness.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool IsBoundPrunedByCertifiedIncumbent(
+        in HotTrackUpperBound nodeBound,
+        int optionalPaidCount,
+        int explicitPotionCount,
+        in HotIncumbentBound bound,
+        in HotSearchPolicy policy,
+        bool allowPaidOptionalPotions)
+    {
+        if (!nodeBound.IsBounded || !HasActiveCertifiedIncumbent(in bound))
+            return false;
+        if (policy.TheftPolicy == SolverTheftPolicy.PreserveResources && !bound.HasCleanTheftIncumbent)
+            return false;
+
+        if (nodeBound.IsDead)
+        {
+            return bound.HasCertifiedOverallBound
+                || (!allowPaidOptionalPotions && optionalPaidCount == 0 && explicitPotionCount == 0 && bound.HasCertifiedZeroPotionBound)
+                || (policy.TheftPolicy == SolverTheftPolicy.PreserveResources && bound.HasCleanTheftIncumbent);
+        }
+
+        if (policy.HasForcedDirectives)
+            return false;
+
+        // Zero-potion certified bound (only applies on non-paid passes to 0-potion branches)
+        if (!allowPaidOptionalPotions
+            && optionalPaidCount == 0
+            && explicitPotionCount == 0
+            && bound.HasCertifiedZeroPotionBound)
+        {
+            if (nodeBound.MaxNetHpDeltaCenti < bound.BestZeroPotionHpDeltaCenti)
+                return true;
+            if (nodeBound.MaxNetHpDeltaCenti == bound.BestZeroPotionHpDeltaCenti
+                && !nodeBound.HasUnboundedGrowthUpside
+                && (!policy.HasPotentialGrowthUpside || policy.CanSubtreeBecomeBounded)
+                && (!policy.HasAnyStrategyTargets || bound.BestZeroPotionAllTargetsSatisfied)
+                && (nodeBound.MinProjectedBattleHpLost > bound.BestZeroPotionBattleHpLost
+                    || (nodeBound.MinProjectedBattleHpLost == bound.BestZeroPotionBattleHpLost
+                        && nodeBound.MinCombatEndedTurn > bound.BestZeroPotionEndTurn)))
+            {
+                return true;
+            }
+        }
+
+        // Overall unified economic value bound: V -> H -> StrategyGoals -> BattleHpLost -> Potions -> Turn
+        if (bound.HasCertifiedOverallBound)
+        {
+            if (nodeBound.MaxValueCenti < bound.BestOverallValueCenti)
+                return true;
+
+            if (nodeBound.MaxValueCenti == bound.BestOverallValueCenti)
+            {
+                if (nodeBound.MaxNetHpDeltaCenti < bound.BestOverallHpDeltaCenti)
+                    return true;
+                if (nodeBound.MaxNetHpDeltaCenti == bound.BestOverallHpDeltaCenti
+                    && !nodeBound.HasUnboundedGrowthUpside
+                    && (!policy.HasPotentialGrowthUpside || policy.CanSubtreeBecomeBounded)
+                    && (!policy.HasAnyStrategyTargets || bound.BestOverallAllTargetsSatisfied)
+                    && nodeBound.MinProjectedBattleHpLost >= bound.BestOverallBattleHpLost
+                    && (nodeBound.MinProjectedBattleHpLost > bound.BestOverallBattleHpLost
+                        || nodeBound.MinProjectedBattlePotions > bound.BestOverallPotionCount
+                        || (nodeBound.MinProjectedBattlePotions == bound.BestOverallPotionCount
+                            && nodeBound.MinCombatEndedTurn > bound.BestOverallEndTurn)))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     /// <summary>
     /// Certified centi-HP incumbent bound check right after Stage 1 (before Stage 2 scoring).
-    /// Sound only when <c>!policy.HasAnyHealOrUnknownGeneration</c> and no growth/forced/theft trade-offs override HP.
-    /// Respects exact tie-break order (<c>V</c> -> <c>NetPersistentHpDeltaCenti</c> -> <c>ProjectedBattleHpLost</c> -> <c>ProjectedBattlePotionCount</c> -> <c>Turn</c>)
-    /// so Stage 2 potion routes tying on <c>V</c> while winning on <c>NetPersistentHpDeltaCenti</c> or using fewer potions are NEVER pruned.
+    /// Uses <see cref="HotEconomicUpperBounds.TryComputeNodeTerminalUpperBound"/> for track-aware, death-save-safe,
+    /// bounded-heal-potion, bounded-relic-target, and full-belt replacement-credit soundness, plus irreversible
+    /// theft gold-forfeit pruning when a clean theft victory is already established.
+    /// Respects exact tie-break order (<c>V</c> -> <c>NetPersistentHpDeltaCenti</c> -> <c>StrategyGoals</c> ->
+    /// <c>ProjectedBattleHpLost</c> -> <c>ProjectedBattlePotionCount</c> -> <c>Turn</c>).
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool IsPrunedByCertifiedIncumbent(
@@ -1101,35 +1499,70 @@ internal static class HotEvaluator
         int explicitPotionCount,
         int netPotionCostCenti,
         in HotIncumbentBound bound,
-        in HotSearchPolicy policy)
+        in HotSearchPolicy policy,
+        ushort currentPotionMask = 0,
+        bool allowPaidOptionalPotions = true,
+        int maxPotionUses = -1,
+        int maxOptionalPaidPotions = -1)
     {
-        if (policy.HasAnyHealOrUnknownGeneration || policy.HasGrowthTargets || policy.HasForcedDirectives
-            || policy.HasAlchemizeInDeck || policy.HasPaidEntropicBrew || policy.BaseReplacementCreditCenti > 0
-            || summary.PotionInventoryCreditHp != 0)
-            return false;
-        if (policy.TheftPolicy == SolverTheftPolicy.PreserveResources)
+        if (!bound.HasCertifiedOverallBound && !bound.HasCertifiedZeroPotionBound && !bound.HasCleanTheftIncumbent)
             return false;
         if (summary.IsDefeat || summary.IsEventDefeat)
             return false;
 
-        int maxPostCombatHeal = policy.PostCombatRelicHeal.MonotoneHealFor(summary.PlayerHp, summary.PlayerMaxHp);
-        int upperBoundHpDeltaCenti = HotRouteQuality.ComputeNetPersistentHpDeltaCenti(
-            endPlayerHp: summary.PlayerHp,
-            postCombatMonotoneHeal: maxPostCombatHeal,
-            initialPlayerHp: policy.InitialPlayerHp,
-            endPlayerMaxHp: summary.PlayerMaxHp,
-            initialPlayerMaxHp: policy.InitialPlayerMaxHp,
-            deathSaveHpRestored: summary.DeathSaveHpRestored,
-            deathSaveUseCount: summary.DeathSaveUseCount,
-            growthHpCredit: 0,
-            bossHpRelief: policy.StrategicBossHpRelief,
-            ignoreLongTermRewards: policy.IgnoreLongTermRewards,
-            feedMaxHpExcluded: summary.FeedCount * policy.FeedMaxHpPerKill);
+        if (policy.TheftPolicy == SolverTheftPolicy.PreserveResources)
+        {
+            if (!bound.HasCleanTheftIncumbent)
+                return false;
+            if (summary.ForfeitsGold)
+                return true;
+        }
+
+        if (policy.HasForcedDirectives)
+            return false;
+
+        if (!HotEconomicUpperBounds.TryComputeNodeTerminalUpperBoundWithMinPotions(
+                playerHp: summary.PlayerHp,
+                playerMaxHp: summary.PlayerMaxHp,
+                deathSaveUseCount: summary.DeathSaveUseCount,
+                potionInventoryCreditHp: summary.PotionInventoryCreditHp,
+                emptyPotionSlots: summary.EmptyPotionSlots,
+                potionMask: currentPotionMask,
+                currentNetPotionCostCenti: netPotionCostCenti,
+                allowPaidOptionalPotions: allowPaidOptionalPotions,
+                in policy,
+                out long upperBoundValueCenti,
+                out int upperBoundHpDeltaCenti,
+                out byte minAddedPaidPotions,
+                activeRegenStacks: summary.ActiveRegenStacks,
+                combatGeneratedPotionMask: summary.CombatGeneratedPotionMask,
+                isVictory: summary.IsVictory,
+                currentExplicitPotionCount: explicitPotionCount,
+                currentOptionalPaidPotionCount: optionalPaidCount,
+                maxPotionUses: maxPotionUses,
+                maxOptionalPaidPotions: maxOptionalPaidPotions,
+                subtreeHazards: summary.SubtreeHazardFlags,
+                nodeGrowthHpCredit: summary.GrowthHpCredit,
+                nodeAlchemizeCount: summary.AlchemizeCount))
+        {
+            return false;
+        }
+
+        bool useSubtreeScan = (summary.SubtreeHazardFlags & HotSubtreeHazardFlags.Scanned) != 0;
+        bool nodeHasGrowthUpside = useSubtreeScan
+            ? ((summary.SubtreeHazardFlags & HotSubtreeHazardFlags.GrowthUpside) != 0
+                || summary.GrowthHpCredit > 0
+                || summary.GrowthRewardCount > 0
+                || policy.HasPureGrowthTargets)
+            : policy.HasPotentialGrowthUpside;
 
         long projectedBattleHpLost = (long)policy.BattleHpLostSoFar + summary.HpLost;
 
-        // Zero-potion certified bound (only applies to 0-potion branches when no paid potion has been spent yet)
-        if (optionalPaidCount == 0 && explicitPotionCount == 0 && bound.HasCertifiedZeroPotionBound)
+        // Zero-potion certified bound (only applies on non-paid passes to 0-potion branches)
+        if (!allowPaidOptionalPotions
+            && optionalPaidCount == 0
+            && explicitPotionCount == 0
+            && bound.HasCertifiedZeroPotionBound)
         {
             if (summary.DeathSaveUseCount > 0)
                 return true;
@@ -1137,8 +1570,10 @@ internal static class HotEvaluator
                 return true;
             if (upperBoundHpDeltaCenti == bound.BestZeroPotionHpDeltaCenti
                 && !summary.IsVictory
-                && projectedBattleHpLost >= bound.BestZeroPotionBattleHpLost
-                && summary.Turn > bound.BestZeroPotionEndTurn)
+                && !nodeHasGrowthUpside
+                && (!policy.HasAnyStrategyTargets || bound.BestZeroPotionAllTargetsSatisfied)
+                && (projectedBattleHpLost > bound.BestZeroPotionBattleHpLost
+                    || (projectedBattleHpLost == bound.BestZeroPotionBattleHpLost && summary.Turn > bound.BestZeroPotionEndTurn)))
             {
                 return true;
             }
@@ -1150,18 +1585,19 @@ internal static class HotEvaluator
             if (summary.DeathSaveUseCount > 0)
                 return true;
 
-            long upperBoundValueCenti = (long)upperBoundHpDeltaCenti - netPotionCostCenti;
             if (upperBoundValueCenti < bound.BestOverallValueCenti)
                 return true;
 
             if (upperBoundValueCenti == bound.BestOverallValueCenti)
             {
-                // Tie on V is broken by NetPersistentHpDeltaCenti DESC -> BattleHpLost ASC -> PotionCount ASC -> Turn ASC!
+                // Tie on V is broken by NetPersistentHpDeltaCenti DESC -> StrategyGoals -> BattleHpLost ASC -> PotionCount ASC -> Turn ASC!
                 if (upperBoundHpDeltaCenti < bound.BestOverallHpDeltaCenti)
                     return true;
-                int projectedBattlePotions = policy.BattlePotionsUsedSoFar + explicitPotionCount;
+                int projectedBattlePotions = policy.BattlePotionsUsedSoFar + explicitPotionCount + minAddedPaidPotions;
                 if (upperBoundHpDeltaCenti == bound.BestOverallHpDeltaCenti
                     && !summary.IsVictory
+                    && !nodeHasGrowthUpside
+                    && (!policy.HasAnyStrategyTargets || bound.BestOverallAllTargetsSatisfied)
                     && projectedBattleHpLost >= bound.BestOverallBattleHpLost
                     && (projectedBattleHpLost > bound.BestOverallBattleHpLost
                         || projectedBattlePotions > bound.BestOverallPotionCount
@@ -1268,6 +1704,25 @@ internal static class HotEvaluator
                 + (long)netHpDeltaCenti * 2L
                 - (long)summary.Turn * 5_000L
                 - (long)actionCount * 10L;
+
+            // Sub-action tie-break (< 10L, strictly below 1 action step and 0.01 HP):
+            // on identical pre-reshuffle early victories, prefer not rescuing an Ethereal clutter card into discard.
+            int victoryLiveClutter = 0;
+            int vHandEnd = s.HandCount;
+            int vLiveEnd = s.DiscardStart + s.DiscardCount;
+            for (int idx = 0; idx < vLiveEnd; idx++)
+            {
+                ref readonly HotCard vc = ref s.Cards[idx];
+                if (vc.CardDefId == 0 || vc.CardDefId >= rules.Cards.Length)
+                    continue;
+                HotCardDef vDef = rules.Cards[vc.CardDefId];
+                if (vDef.Type is not (CardType.Status or CardType.Curse or CardType.Quest))
+                    continue;
+                if (idx < vHandEnd && (vc.LocalKeywordsMask & HotCardKeywordMask.Ethereal) != 0)
+                    continue;
+                victoryLiveClutter++;
+            }
+            victoryScore -= (long)Math.Min(victoryLiveClutter, 8);
 
             if (!policy.IgnoreLongTermRewards && summary.GrowthRewardCount > 0)
             {
@@ -1381,6 +1836,9 @@ internal static class HotEvaluator
 
         // 3. Ongoing combat: single-pass scan over powers, enemies, orbs, hand, and resources.
         int playerVuln = 0;
+        int playerWeak = 0;
+        int playerFrail = 0;
+        int playerArtifact = 0;
         int playerIntangible = 0;
         int playerBuffer = 0;
         int playerDisintegration = 0;
@@ -1446,6 +1904,9 @@ internal static class HotEvaluator
             {
                 bool isOneTurnCarryover = false;
                 if (defId == lookup.VulnerableDefId) playerVuln += p.Amount;
+                else if (defId == lookup.WeakDefId && p.Amount > 0) playerWeak += p.Amount;
+                else if (defId == lookup.FrailDefId && p.Amount > 0) playerFrail += p.Amount;
+                else if (defId == lookup.ArtifactDefId && p.Amount > 0) playerArtifact += p.Amount;
                 else if (defId == lookup.IntangibleDefId) playerIntangible += p.Amount;
                 else if (defId == lookup.BufferDefId && p.Amount > 0) playerBuffer += p.Amount;
                 else if (defId == lookup.DisintegrationDefId && p.Amount > 0) playerDisintegration += p.Amount;
@@ -1691,37 +2152,102 @@ internal static class HotEvaluator
         int remainingBuffer = playerBuffer;
         int ostyAbsorbed = 0;
 
-        // Player turn-end self-damage (hand Burn/Decay/Beckon and Disintegration/Constrict/Demise powers)
-        // resolves BEFORE enemy attacks and bypasses Osty/Wuppy, consuming player Block/Buffer/Intangible.
+        // Player turn-end self-damage & in-hand hazards (all 11 HasTurnEndInHandEffect cards and
+        // Disintegration/Constrict/Demise powers) resolve BEFORE enemy attacks and bypass Osty/Wuppy,
+        // consuming player Block/Buffer/Intangible/Artifact.
         int incomingDamage = 0;
         int enemyAttackDamage = 0;
         int unblockedIncoming = 0;
-        if (lookup.BurnCardDefId != 0 || lookup.DecayCardDefId != 0 || lookup.BeckonCardDefId != 0)
+        long turnEndHandHazardPenalty = 0;
+        if (lookup.HasAnyTurnEndHazardCard)
         {
             int hc = s.HandCount;
+            byte[] hazardKinds = lookup.TurnEndHazardKind;
+            int remArtifact = playerArtifact;
+            int simWeak = playerWeak;
+            int simFrail = playerFrail;
+            int remGoldForDebt = Math.Max(0, s.Gold);
             for (int h = 0; h < hc; h++)
             {
                 ref readonly HotCard c = ref s.Cards[h];
                 ushort cDefId = c.CardDefId;
-                if (cDefId == 0 || cDefId >= rules.Cards.Length)
+                if ((uint)cDefId >= (uint)hazardKinds.Length)
                     continue;
-                if (cDefId == lookup.BurnCardDefId)
+                byte hz = hazardKinds[cDefId];
+                if (hz == 0)
+                    continue;
+                switch (hz)
                 {
-                    int dmg = rules.Cards[cDefId].GetDamage(c.UpgradeLevel, c.Var0Delta);
-                    if (dmg <= 0)
-                        dmg = c.UpgradeLevel > 0 ? 4 : 2;
-                    ApplySelfEndTurnHit(dmg, blockable: true, playerIntangible > 0, ref remainingBlock, ref remainingBuffer, ref incomingDamage, ref unblockedIncoming);
-                }
-                else if (cDefId == lookup.DecayCardDefId)
-                {
-                    int dmg = rules.Cards[cDefId].GetDamage(c.UpgradeLevel, c.Var0Delta);
-                    if (dmg <= 0)
-                        dmg = 2;
-                    ApplySelfEndTurnHit(dmg, blockable: true, playerIntangible > 0, ref remainingBlock, ref remainingBuffer, ref incomingDamage, ref unblockedIncoming);
-                }
-                else if (cDefId == lookup.BeckonCardDefId)
-                {
-                    ApplySelfEndTurnHit(lookup.BeckonHpLoss, blockable: false, playerIntangible > 0, ref remainingBlock, ref remainingBuffer, ref incomingDamage, ref unblockedIncoming);
+                    case 1: // Burn
+                    {
+                        int dmg = rules.Cards[cDefId].GetDamage(c.UpgradeLevel, c.Var0Delta);
+                        if (dmg <= 0)
+                            dmg = c.UpgradeLevel > 0 ? 4 : 2;
+                        ApplySelfEndTurnHit(dmg, blockable: true, playerIntangible > 0, ref remainingBlock, ref remainingBuffer, ref incomingDamage, ref unblockedIncoming);
+                        break;
+                    }
+                    case 2: // Decay
+                    {
+                        int dmg = rules.Cards[cDefId].GetDamage(c.UpgradeLevel, c.Var0Delta);
+                        if (dmg <= 0)
+                            dmg = 2;
+                        ApplySelfEndTurnHit(dmg, blockable: true, playerIntangible > 0, ref remainingBlock, ref remainingBuffer, ref incomingDamage, ref unblockedIncoming);
+                        break;
+                    }
+                    case 3: // Beckon
+                        ApplySelfEndTurnHit(lookup.BeckonHpLoss, blockable: false, playerIntangible > 0, ref remainingBlock, ref remainingBuffer, ref incomingDamage, ref unblockedIncoming);
+                        break;
+                    case 4: // BadLuck
+                        ApplySelfEndTurnHit(13, blockable: false, playerIntangible > 0, ref remainingBlock, ref remainingBuffer, ref incomingDamage, ref unblockedIncoming);
+                        break;
+                    case 5: // Regret
+                        ApplySelfEndTurnHit(hc, blockable: false, playerIntangible > 0, ref remainingBlock, ref remainingBuffer, ref incomingDamage, ref unblockedIncoming);
+                        break;
+                    case 6: // Infection
+                        ApplySelfEndTurnHit(3, blockable: true, playerIntangible > 0, ref remainingBlock, ref remainingBuffer, ref incomingDamage, ref unblockedIncoming);
+                        break;
+                    case 7: // Toxic
+                        ApplySelfEndTurnHit(5, blockable: true, playerIntangible > 0, ref remainingBlock, ref remainingBuffer, ref incomingDamage, ref unblockedIncoming);
+                        break;
+                    case 8: // Wither
+                    {
+                        int dmg = rules.Cards[cDefId].GetDamage(c.UpgradeLevel, c.Var0Delta);
+                        if (dmg > 0)
+                            ApplySelfEndTurnHit(dmg, blockable: true, playerIntangible > 0, ref remainingBlock, ref remainingBuffer, ref incomingDamage, ref unblockedIncoming);
+                        break;
+                    }
+                    case 9: // Doubt
+                        if (remArtifact > 0)
+                        {
+                            remArtifact--;
+                            turnEndHandHazardPenalty += 500L;
+                        }
+                        else
+                        {
+                            turnEndHandHazardPenalty += simWeak == 0 ? 1_500L : 500L;
+                            simWeak++;
+                        }
+                        break;
+                    case 10: // Shame
+                        if (remArtifact > 0)
+                        {
+                            remArtifact--;
+                            turnEndHandHazardPenalty += 500L;
+                        }
+                        else
+                        {
+                            turnEndHandHazardPenalty += simFrail == 0 ? 1_500L : 500L;
+                            simFrail++;
+                        }
+                        break;
+                    case 11: // Debt
+                        if (!policy.IgnoreLongTermRewards && remGoldForDebt > 0)
+                        {
+                            int goldLoss = Math.Min(10, remGoldForDebt);
+                            remGoldForDebt -= goldLoss;
+                            turnEndHandHazardPenalty += (long)goldLoss * 1_200L;
+                        }
+                        break;
                 }
             }
         }
@@ -2127,6 +2653,13 @@ internal static class HotEvaluator
             {
                 nextTurnDraw += 3;
             }
+
+            // PaelsTears (PaelsTears.cs:38-55): checks live s.Energy > 0 at BeforeSideTurnEnd
+            // (never inspect RelicStates.Current mid-turn because AfterSideTurnStart does not clear it).
+            if (lookup.HasPaelsTears && s.Energy > 0)
+            {
+                nextTurnEnergy += 2;
+            }
         }
 
         // Next-turn defensive/resource carryovers
@@ -2241,6 +2774,10 @@ internal static class HotEvaluator
         bool hasCopyOrPowerInHand = false;
         bool hasPlayableBlockScaler = false;
         int handClutter = 0;
+        int handDeckClutter = 0;
+        int pendingEtherealInHand = 0;
+        long handClutterExtraPenalty = 0;
+        int cardPlayStartsThisTurn = s.Counters[(int)HotCounterSlot.CardPlayStartsThisTurn];
         long costZeroedHandBonus = 0;
         long forgedBladeBonus = 0;
         int totalForgedDelta = 0;
@@ -2281,9 +2818,35 @@ internal static class HotEvaluator
             }
 
             HotCardDef def = rules.Cards[c.CardDefId];
-            if (def.Type is CardType.Status or CardType.Curse)
+            bool isEthereal = (c.LocalKeywordsMask & HotCardKeywordMask.Ethereal) != 0
+                || (hasPlayerHex && c.AfflId == hexedAfflId);
+            if (def.Type is CardType.Status or CardType.Curse or CardType.Quest)
             {
-                handClutter++;
+                if (def.Type == CardType.Quest && !isEthereal)
+                {
+                    handDeckClutter++;
+                }
+                else if (isEthereal)
+                {
+                    // Preserve baseline in-hand Ethereal accounting (-8,500L); rescued Ethereal cards in DiscardPile
+                    // receive a strictly heavier penalty (-13,500L, BI -1) so keeping Ethereal in hand always dominates discarding it.
+                    handClutter++;
+                    handDeckClutter++;
+                    pendingEtherealInHand++;
+                }
+                else
+                {
+                    handClutter++;
+                    handDeckClutter++;
+                    bool stickyRetainDeadDraw = (c.LocalKeywordsMask & HotCardKeywordMask.Retain) != 0
+                        && (c.LocalKeywordsMask & HotCardKeywordMask.Unplayable) != 0;
+                    if (stickyRetainDeadDraw)
+                        handClutterExtraPenalty += 500L;
+                    if (c.CardDefId == lookup.EnthralledCardDefId)
+                        handClutterExtraPenalty += 12_000L;
+                    else if (c.CardDefId == lookup.NormalityCardDefId)
+                        handClutterExtraPenalty += cardPlayStartsThisTurn >= 3 ? 16_000L : 8_000L;
+                }
                 continue;
             }
 
@@ -2307,8 +2870,6 @@ internal static class HotEvaluator
                 }
             }
 
-            bool isEthereal = (c.LocalKeywordsMask & HotCardKeywordMask.Ethereal) != 0
-                || (hasPlayerHex && c.AfflId == hexedAfflId);
             bool isIntrinsicOrSingleRetain = (c.LocalKeywordsMask & HotCardKeywordMask.Retain) != 0
                 || (c.Flags & HotCardFlags.SingleTurnRetain) != 0;
             bool isRetained = isIntrinsicOrSingleRetain || (handRetainedAtTurnEnd && !isEthereal);
@@ -2433,7 +2994,8 @@ internal static class HotEvaluator
         if (noDrawSetupPenalty < 0 && playableCards >= 4 && zeroCostPlayable >= 3)
             playerSetup -= noDrawSetupPenalty;
 
-        int deckClutter = handClutter;
+        int deckClutter = handDeckClutter;
+        int rescuedEtherealClutter = 0;
         int maxUndrawnSetupWeight = 0;
         int discardStart = s.DiscardStart;
         int livePileEnd = discardStart + s.DiscardCount;
@@ -2456,9 +3018,18 @@ internal static class HotEvaluator
             }
 
             HotCardDef pileDef = rules.Cards[pileCard.CardDefId];
-            if (pileDef.Type is CardType.Status or CardType.Curse)
+            if (pileDef.Type is CardType.Status or CardType.Curse or CardType.Quest)
             {
                 deckClutter++;
+                if (pileCard.CardDefId == lookup.VoidCardDefId)
+                    deckClutter++;
+                if (idx >= discardStart
+                    && ((pileCard.LocalKeywordsMask & HotCardKeywordMask.Ethereal) != 0
+                        || (hasPlayerHex && pileCard.AfflId == hexedAfflId)))
+                {
+                    deckClutter++;
+                    rescuedEtherealClutter++;
+                }
                 continue;
             }
 
@@ -2504,7 +3075,8 @@ internal static class HotEvaluator
             playerSetup += Math.Min(maxUndrawnSetupWeight / 3, 16);
         }
 
-        int goodThinnedCards = 0;
+        int permanentGoodThinned = 0;
+        int exhaustedEtherealClutter = 0;
         int wastedEngineExhausts = 0;
         int exhaustedTheHunts = 0;
         ulong exhaustAcc = 0UL;
@@ -2529,11 +3101,16 @@ internal static class HotEvaluator
                 continue;
 
             bool hasExhaustKeyword = ((exDef.BaseKeywords | (byte)exCard.LocalKeywordsMask) & (byte)HotCardKeywordMask.Exhaust) != 0;
-            bool isGoodThin = exDef.Type is CardType.Status or CardType.Curse
-                || (exDef.Rarity == CardRarity.Basic && (exDef.IsStrikeTag || exDef.IsDefendTag));
-            if (isGoodThin)
+            bool isClutterThin = exDef.Type is CardType.Status or CardType.Curse or CardType.Quest;
+            bool isBasicThin = exDef.Rarity == CardRarity.Basic && (exDef.IsStrikeTag || exDef.IsDefendTag);
+            if (isClutterThin || isBasicThin)
             {
-                goodThinnedCards++;
+                bool exEthereal = ((exDef.BaseKeywords | (byte)exCard.LocalKeywordsMask) & (byte)HotCardKeywordMask.Ethereal) != 0
+                    || (hasPlayerHex && exCard.AfflId == hexedAfflId);
+                if (isClutterThin && exEthereal)
+                    exhaustedEtherealClutter++;
+                else
+                    permanentGoodThinned++;
             }
             else if (!hasExhaustKeyword
                 && (exCard.Flags & HotCardFlags.IsClone) == 0
@@ -2554,7 +3131,19 @@ internal static class HotEvaluator
 
         byte playableHandCount = (byte)Math.Clamp(playableCards, 0, byte.MaxValue);
 
-        runningScore += (long)Math.Min(summary.Energy, 6) * EnergyWeight;
+        if (lookup.HasIceCream || lookup.HasPaelsTears)
+        {
+            int e = Math.Max(0, summary.Energy);
+            int firstSix = Math.Min(e, 6);
+            int nextSix = Math.Clamp(e - 6, 0, 6);
+            long primaryEnergyW = lookup.HasIceCream ? 72_000L : EnergyWeight;
+            long tailEnergyW = lookup.HasIceCream ? 32_000L : 30_000L;
+            runningScore += (long)firstSix * primaryEnergyW + (long)nextSix * tailEnergyW;
+        }
+        else
+        {
+            runningScore += (long)Math.Min(summary.Energy, 6) * EnergyWeight;
+        }
         int stars = Math.Max(0, summary.Stars);
         if (stars > 0)
         {
@@ -2568,6 +3157,7 @@ internal static class HotEvaluator
         runningScore += forgedBladeBonus + retainedHoldBonus;
         runningScore -= (long)handClutter * 4_000L;
         runningScore -= (long)deckClutter * 4_500L;
+        runningScore -= handClutterExtraPenalty + turnEndHandHazardPenalty;
         runningScore -= (long)wastedEngineExhausts * 20_000L;
 
         int rawTotalSetup = playerSetup + enemyDebuffValue - enemyThreatPowerPenalty;
@@ -2674,14 +3264,25 @@ internal static class HotEvaluator
         // + RetainedCards*3 + ThinDeckDelta + CombatUpgradeGain + Melodies + Sandpit + ForgedBlade + PersistentStars
         int currentLiveDeckCount = s.HandCount + s.DrawCount + s.DiscardCount;
         int rawThinDeckDelta = Math.Max(0, policy.InitialLiveDeckCount - currentLiveDeckCount);
+        int goodThinnedCards = permanentGoodThinned + exhaustedEtherealClutter;
         int netGoodThinned = Math.Max(0, Math.Min(rawThinDeckDelta, goodThinnedCards) - wastedEngineExhausts);
-        int thinDeckDelta = Math.Min((netGoodThinned + 1) >> 1, 6);
+        int netPermThinned = Math.Max(0, Math.Min(rawThinDeckDelta, permanentGoodThinned) - wastedEngineExhausts);
+        int activeDoubleThinBonus = (exhaustedEtherealClutter == 0 && pendingEtherealInHand > 0 && netPermThinned > 0) ? 1 : 0;
+        int thinDeckDelta = Math.Min(((netGoodThinned + 1) >> 1) + activeDoubleThinBonus, 6)
+            - Math.Min(rescuedEtherealClutter, 4);
+        if (netPermThinned > 0)
+            runningScore += (long)Math.Min(netPermThinned, 6) * 50L;
         int combatUpgradeGain = trackCombatUpgrades
             ? Math.Max(0, liveUpgradedDeckCards - policy.InitialUpgradedCardCount)
             : 0;
         int upgradeCredit = Math.Min(combatUpgradeGain, 16);
         if (upgradeCredit > 0)
             runningScore += (long)upgradeCredit * 8_000L;
+        int persistentEnergyInvestment = 0;
+        if (lookup.HasIceCream)
+            persistentEnergyInvestment += Math.Min(Math.Max(0, summary.Energy) / 2, 5);
+        if (lookup.HasPaelsTears && summary.Energy > 0)
+            persistentEnergyInvestment += 2;
         int boardInvestment = playerBuffStacks
             + enemyDebuffStacks
             + orbCount
@@ -2694,11 +3295,14 @@ internal static class HotEvaluator
             + s.Fool.MelodyCardsFinished
             + sandpitBoardInvestment
             + Math.Min(totalForgedDelta / 3, 20)
-            + Math.Min(stars / 2, 5);
+            + Math.Min(stars / 2, 5)
+            + persistentEnergyInvestment;
 
-        // Niche 5 (Optionality): Energy + Stars + PlayableHandCount + DrawNextTurn
+        // Niche 5 (Optionality): Energy + Stars + PlayableHandCount + DrawNextTurn (+ nextTurnEnergy for energy carryover relics)
         int drawNextTurnTotal = Math.Max(0, s.DrawNextTurn) + nextTurnDraw;
         int rawOptionality = Math.Max(0, summary.Energy) + Math.Max(0, summary.Stars) + playableCards + drawNextTurnTotal;
+        if (lookup.HasPaelsTears || lookup.HasIceCream)
+            rawOptionality += Math.Min(nextTurnEnergy, 6);
 
         uint enemyDistSig = 0;
         uint deckStructSig = 0;

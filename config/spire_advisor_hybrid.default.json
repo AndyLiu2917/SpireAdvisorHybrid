@@ -40,5 +40,6 @@
   "hud_x": -1,
   "hud_y": 132,
   "start_visible": true,
-  "start_detailed": false
+  "start_detailed": false,
+  "show_topbar_winrate": true
 }

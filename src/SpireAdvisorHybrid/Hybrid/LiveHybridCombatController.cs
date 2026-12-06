@@ -10,7 +10,7 @@ using MegaCrit.Sts2.Core.Nodes;
 using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
 using SpireAdvisorHybrid.Decisions;
-using SpireAdvisorHybrid.SolverCore;
+using SpireAdvisorHybrid.Vendor.CombatSolver.Bridge;
 using SpireAdvisorHybrid.Vendor.CombatSolver;
 using SpireAdvisorHybrid.Vendor.CombatSolver.Engine.Common;
 using SpireHost.Driver;

@@ -792,10 +792,12 @@ internal static partial class HotCombatEngine
                     else
                     {
                         int picks = Math.Min(amount, Math.Min(drawCount, HotLimits.MaxChoicesPerAction));
-                        scratch.BeginChoiceGroup(HotChoiceGroupFlags.Unordered | HotChoiceGroupFlags.MultiPick);
+                        // Preserve pick order: MoveCardToHandOrDiscard appends to Hand in selection order,
+                        // which downstream Hand-order effects (e.g., ToolsOfTheTrade auto-discard of Sly cards) observe.
+                        scratch.BeginChoiceGroup(HotChoiceGroupFlags.MultiPick);
                         for (int pick = 0; pick < picks && pickedCount < s.DrawCount; pick++)
                         {
-                            if (!RequestChoiceExcluding(ref s, scratch, HotChoiceKind.DrawPile, 0, 1, 1, pickedUids[..pickedCount], out HotChoiceSelection sel, cold: cold))
+                            if (!RequestChoiceExcluding(ref s, scratch, HotChoiceKind.DrawPile, 0, 1, 1, pickedUids[..pickedCount], out HotChoiceSelection sel, cold: cold, intent: HotChoiceIntent.ToHand))
                                 return;
                             if (sel.CardUidOrIndex != 0)
                                 pickedUids[pickedCount++] = sel.CardUidOrIndex;
@@ -3443,7 +3445,7 @@ internal static partial class HotCombatEngine
                         scratch.BeginChoiceGroup(HotChoiceGroupFlags.MultiPick);
                         for (int k = 0; k < picks && pickedCount < s.HandCount && !IsOverOrEnding(in s); k++)
                         {
-                            if (!RequestChoiceExcluding(ref s, scratch, HotChoiceKind.HandCard, 0, 1, 1, pickedUids[..pickedCount], out HotChoiceSelection sel))
+                            if (!RequestChoiceExcluding(ref s, scratch, HotChoiceKind.HandCard, 0, 1, 1, pickedUids[..pickedCount], out HotChoiceSelection sel, intent: HotChoiceIntent.Transform))
                                 return;
                             if (sel.CardUidOrIndex != 0)
                                 pickedUids[pickedCount++] = sel.CardUidOrIndex;
@@ -3491,10 +3493,13 @@ internal static partial class HotCombatEngine
                     else
                     {
                         int picks = Math.Min(amount, Math.Min(handCount, HotLimits.MaxChoicesPerAction));
-                        scratch.BeginChoiceGroup(HotChoiceGroupFlags.Unordered | HotChoiceGroupFlags.MultiPick);
+                        HotChoiceGroupFlags groupFlags = HasOrderSensitiveMultiDiscardInHand(in s, picks)
+                            ? HotChoiceGroupFlags.MultiPick
+                            : HotChoiceGroupFlags.Unordered | HotChoiceGroupFlags.MultiPick;
+                        scratch.BeginChoiceGroup(groupFlags);
                         for (int k = 0; k < picks && pickedCount < s.HandCount; k++)
                         {
-                            if (!RequestChoiceExcluding(ref s, scratch, HotChoiceKind.HandCard, 0, 1, 1, pickedUids[..pickedCount], out HotChoiceSelection sel))
+                            if (!RequestChoiceExcluding(ref s, scratch, HotChoiceKind.HandCard, 0, 1, 1, pickedUids[..pickedCount], out HotChoiceSelection sel, intent: HotChoiceIntent.Discard))
                                 return;
                             if (sel.CardUidOrIndex != 0)
                                 pickedUids[pickedCount++] = sel.CardUidOrIndex;
@@ -3583,10 +3588,12 @@ internal static partial class HotCombatEngine
                     else
                     {
                         int picks = Math.Min(amount, Math.Min(drawCount, HotLimits.MaxChoicesPerAction));
-                        scratch.BeginChoiceGroup(HotChoiceGroupFlags.Unordered | HotChoiceGroupFlags.MultiPick);
+                        // Preserve pick order: MoveCardToHandOrDiscard appends to Hand in selection order,
+                        // which downstream Hand-order effects (e.g., ToolsOfTheTrade auto-discard of Sly cards) observe.
+                        scratch.BeginChoiceGroup(HotChoiceGroupFlags.MultiPick);
                         for (int k = 0; k < picks && pickedCount < s.DrawCount; k++)
                         {
-                            if (!RequestChoiceExcluding(ref s, scratch, HotChoiceKind.DrawPile, 0, 1, 1, pickedUids[..pickedCount], out HotChoiceSelection sel, cold: cold))
+                            if (!RequestChoiceExcluding(ref s, scratch, HotChoiceKind.DrawPile, 0, 1, 1, pickedUids[..pickedCount], out HotChoiceSelection sel, cold: cold, intent: HotChoiceIntent.ToHand))
                                 return;
                             if (sel.CardUidOrIndex != 0)
                                 pickedUids[pickedCount++] = sel.CardUidOrIndex;

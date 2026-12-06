@@ -13,7 +13,7 @@ using System.Threading;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Rooms;
 using SpireAdvisorHybrid.Hybrid;
-using SpireAdvisorHybrid.SolverCore;
+using SpireAdvisorHybrid.Vendor.CombatSolver.Bridge;
 using SpireAdvisorHybrid.Vendor.CombatSolver;
 using SpireAdvisorHybrid.Vendor.CombatSolver.HotKernel;
 
@@ -344,7 +344,7 @@ internal static class Program
 
         // 1. 输出目录文件隔离检查：严禁包含 STS2-RitsuLib.dll / CombatSolver.dll / SpireAdvisor.dll
         string[] forbiddenFiles = { "STS2-RitsuLib.dll", "CombatSolver.dll", "SpireAdvisor.dll" };
-        string[] actualFiles = Directory.GetFiles(distDir, "*", SearchOption.TopDirectoryOnly)
+        string[] actualFiles = Directory.GetFiles(distDir, "*", SearchOption.AllDirectories)
             .Select(Path.GetFileName)
             .Where(n => n != null)
             .Select(n => n!)
@@ -368,8 +368,15 @@ internal static class Program
             .Where(t => t.Equals("CombatSolver", StringComparison.OrdinalIgnoreCase)
                 || t.StartsWith("CombatSolver.", StringComparison.OrdinalIgnoreCase))
             .ToArray();
-        Record("solvercore_zero_public_combatsolver_types", coreCombatSolverPublicTypes.Length == 0,
+        Record("solvercore_zero_public_types", coreMeta.PublicTypes.Count == 0,
             $"SolverCore 公开类型总数={coreMeta.PublicTypes.Count}，落在 CombatSolver.* 根命名空间的公开类型数={coreCombatSolverPublicTypes.Length}");
+        Record("solvercore_vendor_namespaces",
+            coreMeta.TopLevelNamespaces.All(ns => ns.StartsWith("SpireAdvisorHybrid.Vendor.CombatSolver", StringComparison.Ordinal)
+                || ns == "System.Runtime.CompilerServices"),
+            string.Join(", ", coreMeta.TopLevelNamespaces));
+        Record("solvercore_friend_assemblies",
+            coreMeta.FriendAssemblies.OrderBy(s => s).SequenceEqual(new[] { "SpireAdvisorHybrid", "SpireAdvisorHybrid.Tests" }),
+            string.Join(", ", coreMeta.FriendAssemblies));
 
         string[] coreForbiddenRefs = coreMeta.AssemblyRefs
             .Where(r => r.Contains("RitsuLib", StringComparison.OrdinalIgnoreCase)
@@ -387,6 +394,7 @@ internal static class Program
         string[] mainCombatSolverPublicTypes = mainMeta.PublicTypes
             .Where(t => t.Equals("CombatSolver", StringComparison.OrdinalIgnoreCase)
                 || t.StartsWith("CombatSolver.", StringComparison.OrdinalIgnoreCase)
+                || t.Equals("SpireAdvisor", StringComparison.Ordinal)
                 || t.StartsWith("SpireAdvisor.", StringComparison.Ordinal))
             .ToArray();
         Record("main_zero_conflicting_public_namespaces", mainCombatSolverPublicTypes.Length == 0,
@@ -403,7 +411,7 @@ internal static class Program
                 : $"发现禁止引用: {string.Join(", ", mainRitsuRefs)}");
 
         // 4. Mod 清单对比（与生产目录 mods\SpireAdvisor 完全隔离）
-        string hybridManifestPath = Path.Combine(distDir, "SpireAdvisorHybrid.json");
+        string hybridManifestPath = Path.Combine(distDir, "spire_advisor_hybrid.manifest.json");
         string prodManifestPath = Path.Combine(prodSpireAdvisorDir, "SpireAdvisor.json");
         JsonNode? hybridJson = File.Exists(hybridManifestPath) ? JsonNode.Parse(File.ReadAllText(hybridManifestPath)) : null;
         JsonNode? prodJson = File.Exists(prodManifestPath) ? JsonNode.Parse(File.ReadAllText(prodManifestPath)) : null;
@@ -411,14 +419,24 @@ internal static class Program
         string prodId = (string?)prodJson?["id"] ?? "";
         bool manifestIsolated = !string.IsNullOrEmpty(hybridId)
             && !string.Equals(hybridId, prodId, StringComparison.OrdinalIgnoreCase)
-            && string.Equals(hybridId, "SpireAdvisorHybrid", StringComparison.Ordinal);
+            && string.Equals(hybridId, "spire_advisor_hybrid", StringComparison.Ordinal)
+            && (bool?)hybridJson?["has_dll"] == true
+            && hybridJson?["dependencies"] is JsonArray { Count: 0 }
+            && Version.TryParse(((string?)hybridJson?["min_game_version"] ?? "").TrimStart('v'), out Version? minimum)
+            && minimum <= new Version(0, 114, 0);
         Record("manifest_id_and_entry_isolated", manifestIsolated,
             $"hybrid.id='{hybridId}' vs prod.id='{prodId}', has_pck={hybridJson?["has_pck"]}, has_dll={hybridJson?["has_dll"]}");
+
+        string loaderDll = Path.Combine(distDir, "spire_advisor_hybrid.dll");
+        Record("manifest_dll_matches_primary", File.Exists(loaderDll)
+            && File.ReadAllBytes(loaderDll).AsSpan().SequenceEqual(File.ReadAllBytes(mainDll)),
+            "STS2 discovers <id>.dll, which must match SpireAdvisorHybrid.dll byte-for-byte");
 
         // 5. Harmony ID 扫描（从 UserString 堆验证不含原版 yuuluo.spireadvisor 且包含 com.spirenet.advisor.hybrid）
         bool hasOldHarmonyId = mainMeta.UserStrings.Any(s => s.Contains("yuuluo.spireadvisor", StringComparison.OrdinalIgnoreCase));
         bool hasNewHarmonyId = mainMeta.UserStrings.Any(s => s.Equals("com.spirenet.advisor.hybrid", StringComparison.Ordinal));
-        Record("harmony_id_isolated", !hasOldHarmonyId && hasNewHarmonyId,
+        bool hasDrawHarmonyId = mainMeta.UserStrings.Contains("com.spirenet.advisor.hybrid.drawknowledge");
+        Record("harmony_id_isolated", !hasOldHarmonyId && hasNewHarmonyId && hasDrawHarmonyId,
             $"contains_new='com.spirenet.advisor.hybrid'={hasNewHarmonyId}, contains_old='yuuluo.spireadvisor'={hasOldHarmonyId}");
 
         // 6. 独立配置文件名验证（不含原版 SpireAdvisor.config.json，包含 spire_advisor_hybrid.json）
@@ -426,6 +444,16 @@ internal static class Program
         bool hasNewConfig = mainMeta.UserStrings.Any(s => s.Equals("spire_advisor_hybrid.json", StringComparison.Ordinal));
         Record("config_path_isolated", !hasOldConfig && hasNewConfig,
             $"contains_new='spire_advisor_hybrid.json'={hasNewConfig}, contains_old='SpireAdvisor.config.json'={hasOldConfig}");
+        string[] nodeSuffixes = { "Error", "Hud", "Highlights", "Settings", "TopBarWinRate" };
+        Record("godot_node_names_isolated",
+            nodeSuffixes.All(s => mainMeta.UserStrings.Contains("SpireAdvisorHybrid" + s))
+            && !nodeSuffixes.Any(s => mainMeta.UserStrings.Contains("SpireAdvisor" + s)),
+            string.Join(", ", nodeSuffixes.Select(s => "SpireAdvisorHybrid" + s)));
+        Record("assembly_and_log_identity",
+            mainMeta.AssemblyName == "SpireAdvisorHybrid" && coreMeta.AssemblyName == "SpireAdvisorHybrid.SolverCore"
+            && mainMeta.UserStrings.Contains("SpireAdvisorHybrid")
+            && mainMeta.UserStrings.Contains("SPIRE_ADVISOR_HYBRID_LOG_DIR"),
+            $"main={mainMeta.AssemblyName}, core={coreMeta.AssemblyName}, log=LocalAppData/SpireAdvisorHybrid");
 
         var report = new
         {
@@ -443,19 +471,38 @@ internal static class Program
     }
 
     private sealed record AssemblyMetaSummary(
+        string AssemblyName,
         List<string> AssemblyRefs,
         List<string> PublicTypes,
-        List<string> UserStrings);
+        List<string> UserStrings,
+        List<string> TopLevelNamespaces,
+        List<string> FriendAssemblies);
 
     private static AssemblyMetaSummary InspectAssemblyMetadata(string dllPath)
     {
         List<string> refs = new();
         List<string> pubTypes = new();
         List<string> userStrings = new();
+        List<string> namespaces = new();
+        List<string> friends = new();
 
         using FileStream fs = File.OpenRead(dllPath);
         using PEReader pe = new(fs);
         MetadataReader mr = pe.GetMetadataReader();
+        AssemblyDefinition assembly = mr.GetAssemblyDefinition();
+        foreach (CustomAttributeHandle handle in assembly.GetCustomAttributes())
+        {
+            CustomAttribute attr = mr.GetCustomAttribute(handle);
+            if (attr.Constructor.Kind != HandleKind.MemberReference)
+                continue;
+            EntityHandle parent = mr.GetMemberReference((MemberReferenceHandle)attr.Constructor).Parent;
+            if (parent.Kind != HandleKind.TypeReference
+                || mr.GetString(mr.GetTypeReference((TypeReferenceHandle)parent).Name) != "InternalsVisibleToAttribute")
+                continue;
+            BlobReader value = mr.GetBlobReader(attr.Value);
+            if (value.ReadUInt16() == 1 && value.ReadSerializedString() is string friend)
+                friends.Add(friend);
+        }
 
         foreach (AssemblyReferenceHandle handle in mr.AssemblyReferences)
         {
@@ -467,9 +514,11 @@ internal static class Program
         {
             TypeDefinition td = mr.GetTypeDefinition(handle);
             TypeAttributes vis = td.Attributes & TypeAttributes.VisibilityMask;
-            if (vis == TypeAttributes.Public || vis == TypeAttributes.NestedPublic)
+            string ns = mr.GetString(td.Namespace);
+            if (ns.Length != 0 && !namespaces.Contains(ns))
+                namespaces.Add(ns);
+            if (IsPubliclyVisible(mr, handle, vis))
             {
-                string ns = mr.GetString(td.Namespace);
                 string name = mr.GetString(td.Name);
                 pubTypes.Add(string.IsNullOrEmpty(ns) ? name : $"{ns}.{name}");
             }
@@ -490,7 +539,19 @@ internal static class Program
             ush = mr.GetNextHandle(ush);
         }
 
-        return new AssemblyMetaSummary(refs, pubTypes, userStrings);
+        return new AssemblyMetaSummary(mr.GetString(assembly.Name), refs, pubTypes, userStrings, namespaces, friends);
+    }
+
+    private static bool IsPubliclyVisible(MetadataReader reader, TypeDefinitionHandle handle, TypeAttributes visibility)
+    {
+        if (visibility == TypeAttributes.Public)
+            return true;
+        if (visibility != TypeAttributes.NestedPublic && visibility != TypeAttributes.NestedFamily
+            && visibility != TypeAttributes.NestedFamORAssem)
+            return false;
+        TypeDefinitionHandle parent = reader.GetTypeDefinition(handle).GetDeclaringType();
+        return !parent.IsNil && IsPubliclyVisible(reader, parent,
+            reader.GetTypeDefinition(parent).Attributes & TypeAttributes.VisibilityMask);
     }
 
     private static void Assert(bool cond, string msg)

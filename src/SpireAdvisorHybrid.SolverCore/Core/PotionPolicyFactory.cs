@@ -7,7 +7,7 @@ using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Rooms;
 using SpireAdvisorHybrid.Vendor.CombatSolver;
 
-namespace SpireAdvisorHybrid.SolverCore;
+namespace SpireAdvisorHybrid.Vendor.CombatSolver.Bridge;
 
 /// <summary>
 /// 按房间类型与策略模式动态构造内嵌 CombatSolver 的药水策略与省血阈值（移植自 012-FIX01）。

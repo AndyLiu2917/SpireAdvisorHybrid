@@ -28,7 +28,7 @@ namespace SpireAdvisorHybrid;
 [ModInitializer("Init")]
 public static class Entry
 {
-    public const string Version = "1.7.3-hybrid.1";
+    public const string Version = "1.7.4-hybrid.1";
     public const string HarmonyId = "com.spirenet.advisor.hybrid";
 
     public static string ModDir = "";
@@ -40,8 +40,22 @@ public static class Entry
 
     public static void Init()
     {
+        Callable.From(() => { _ = InitializeAfterGameStartup(); }).CallDeferred();
+    }
+
+    private static async Task InitializeAfterGameStartup()
+    {
         try
         {
+            // The loader can initialize this mod before either standalone mod.
+            SceneTree? tree = Engine.GetMainLoop() as SceneTree;
+            for (int wait = 0; NGame.Instance == null && wait < 60 && tree != null; wait++)
+            {
+                await tree.ToSignal(tree, SceneTree.SignalName.ProcessFrame);
+            }
+            NGame game = NGame.Instance ?? throw new InvalidOperationException("NGame missing");
+            await game.GameStartupComplete;
+
             ModDir = Path.GetDirectoryName(typeof(Entry).Assembly.Location) ?? "";
             RegisterModDirAssemblyResolver(ModDir);
             // 独立数据与日志目录，绝不读写原版 SpireAdvisor 或 CombatSolver 目录
@@ -57,7 +71,6 @@ public static class Entry
             if (ConflictReport.ShouldDisableSelf)
             {
                 Log.Warn($"[ConflictGuard] {ConflictReport.MessageZh} (detected: {string.Join(", ", ConflictReport.DetectedAssemblies)})");
-                Callable.From(() => { _ = ShowSafeDisabledNoticeAsync(); }).CallDeferred();
                 return;
             }
             if (ConflictReport.CombatAutoPlayLocked)
@@ -92,7 +105,7 @@ public static class Entry
                 ? $"{DrawKnowledgeTracker.PatchCount} draw knowledge"
                 : $"0/{DrawKnowledgeTracker.ExpectedPatchCount} draw knowledge (DISABLED - KnownDrawPositions masked off)";
             Log.Info("read-only patches installed: " + SelectionCapture.PatchCount + " selection captures, intent tracker, " + drawStatus + ", " + InputLog.PatchCount + " input log, " + BackgroundGuard.PatchCount + " background guards");
-            Callable.From(() => { _ = Start(configPath); }).CallDeferred();
+            await Start(configPath);
         }
         catch (Exception e)
         {
@@ -202,53 +215,6 @@ public static class Entry
             return Path.Combine(dataDir, "spire_advisor_hybrid.json");
         }
         return localCfg;
-    }
-
-    private static async Task ShowSafeDisabledNoticeAsync()
-    {
-        try
-        {
-            SceneTree? tree = Engine.GetMainLoop() as SceneTree;
-            for (int wait = 0; NGame.Instance == null && wait < 60 && tree != null; wait++)
-            {
-                await tree.ToSignal(tree, SceneTree.SignalName.ProcessFrame);
-            }
-            if (NGame.Instance != null)
-            {
-                await NGame.Instance.GameStartupComplete;
-            }
-            tree ??= Engine.GetMainLoop() as SceneTree;
-            if (tree?.Root == null)
-            {
-                return;
-            }
-            CanvasLayer layer = new CanvasLayer { Layer = 90, Name = "SpireAdvisorHybridNotice" };
-            tree.Root.AddChild(layer);
-            PanelContainer panel = new PanelContainer
-            {
-                Position = new Vector2(24, 24),
-                MouseFilter = Control.MouseFilterEnum.Ignore,
-            };
-            StyleBoxFlat box = new StyleBoxFlat
-            {
-                BgColor = new Color(0.12f, 0.10f, 0.05f, 0.92f),
-                BorderColor = new Color(0.90f, 0.72f, 0.36f, 0.95f),
-            };
-            box.SetBorderWidthAll(2);
-            box.SetCornerRadiusAll(8);
-            box.SetContentMarginAll(12);
-            panel.AddThemeStyleboxOverride("panel", box);
-            Label lbl = new Label
-            {
-                Text = ConflictReport.MessageZh + "\n" + ConflictReport.MessageEn,
-                MouseFilter = Control.MouseFilterEnum.Ignore,
-            };
-            lbl.AddThemeColorOverride("font_color", new Color(0.98f, 0.94f, 0.85f));
-            lbl.AddThemeFontSizeOverride("font_size", 14);
-            panel.AddChild(lbl);
-            layer.AddChild(panel);
-        }
-        catch { }
     }
 
     private static async Task Start(string configPath)

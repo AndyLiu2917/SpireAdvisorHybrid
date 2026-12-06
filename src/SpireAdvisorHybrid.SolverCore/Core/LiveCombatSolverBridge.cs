@@ -12,10 +12,10 @@ using SpireAdvisorHybrid.Vendor.CombatSolver.Engine.Common;
 using SpireAdvisorHybrid.Vendor.CombatSolver.HotKernel;
 using SpireAdvisorHybrid.Vendor.CombatSolver.HotSearch;
 
-namespace SpireAdvisorHybrid.SolverCore;
+namespace SpireAdvisorHybrid.Vendor.CombatSolver.Bridge;
 
 /// <summary>主线程只读快照打包结果，供后台线程纯 CPU 异步求解（绝不接触实机 CombatState / Rng）。</summary>
-public sealed class LiveSolveRequest
+internal sealed class LiveSolveRequest
 {
     internal CombatRootSnapshot Root { get; init; } = null!;
     internal BattleDamageSnapshot Damage { get; init; } = default;
@@ -31,7 +31,7 @@ public sealed class LiveSolveRequest
 }
 
 /// <summary>后台异步求解结果（含完整路线、预计掉血、耗时及 Fail-Closed 失败归因）。</summary>
-public sealed class LiveSolveOutcome
+internal sealed class LiveSolveOutcome
 {
     public bool Succeeded { get; init; }
     public bool Cancelled { get; init; }
@@ -53,7 +53,7 @@ public sealed class LiveSolveOutcome
 /// - CaptureSnapshot 必须在主线程调用，实测 &lt;2ms，100% 不污染主线 CombatState 与 Rng；
 /// - SolveSnapshot 在后台线程执行，支持 CancellationToken 随时取消。
 /// </summary>
-public static class LiveCombatSolverBridge
+internal static class LiveCombatSolverBridge
 {
     public static bool ShouldRouteToSolver(HybridRouteMode mode, RoomType? roomType) => mode switch
     {

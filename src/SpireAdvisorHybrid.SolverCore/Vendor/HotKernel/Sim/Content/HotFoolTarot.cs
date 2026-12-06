@@ -38,6 +38,9 @@ internal static class HotFoolTarot
     [ThreadStatic]
     private static int t_aimStartingAmount;
 
+    internal static void WarmThreadStatics()
+        => t_isArrowAttackActive = false;
+
     public static bool TryExecuteCustomCard(
         ref CombatHotState s,
         ref HotColdSidecar? cold,
@@ -406,7 +409,7 @@ internal static class HotFoolTarot
             {
                 if (!HotCombatEngine.IsOverOrEnding(in s))
                 {
-                    if (!HotCombatEngine.TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Draw, HotChoiceKind.DrawPile, cardDefId, HotCustomCardId.LockedIn, out int idx, cold: cold))
+                    if (!HotCombatEngine.TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Draw, HotChoiceKind.DrawPile, cardDefId, HotCustomCardId.LockedIn, out int idx, cold: cold, intent: HotChoiceIntent.ToHand))
                         return PauseForChoice(in s, out result);
                     if (idx >= 0)
                         MoveCardToHandOrDiscard(ref s, idx);
@@ -665,7 +668,7 @@ internal static class HotFoolTarot
                 // STS2 0.114.0 Florescence.cs:23-32: choose 1 card in hand (filter: null) and transform into TheShot(+).
                 if (s.HandCount > 0 && !HotCombatEngine.IsOverOrEnding(in s))
                 {
-                    if (!HotCombatEngine.TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Hand, HotChoiceKind.HandCard, cardDefId, HotCustomCardId.None, out int idx))
+                    if (!HotCombatEngine.TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Hand, HotChoiceKind.HandCard, cardDefId, HotCustomCardId.None, out int idx, intent: HotChoiceIntent.Transform))
                         return PauseForChoice(in s, out result);
                     ushort theShotDefId = rules.GetCardDefId(HotCustomCardId.TheShot);
                     if (idx >= 0 && theShotDefId != 0)
@@ -781,7 +784,7 @@ internal static class HotFoolTarot
                     }
                     else
                     {
-                        if (!HotCombatEngine.RequestChoice(ref s, scratch, HotChoiceKind.DrawPile, cardDefId, 1, (byte)topActual, out HotChoiceSelection sel, cold: cold))
+                        if (!HotCombatEngine.RequestChoice(ref s, scratch, HotChoiceKind.DrawPile, cardDefId, 1, (byte)topActual, out HotChoiceSelection sel, cold: cold, intent: HotChoiceIntent.ToHand))
                             return PauseForChoice(in s, out result);
                         chosenUid = sel.CardUidOrIndex;
                     }
@@ -846,7 +849,7 @@ internal static class HotFoolTarot
                 }
                 if (s.DiscardCount > 0 && !HotCombatEngine.IsOverOrEnding(in s))
                 {
-                    if (!HotCombatEngine.TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Discard, HotChoiceKind.DiscardPile, cardDefId, HotCustomCardId.None, out int idx))
+                    if (!HotCombatEngine.TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Discard, HotChoiceKind.DiscardPile, cardDefId, HotCustomCardId.None, out int idx, intent: HotChoiceIntent.PutOnDrawTop))
                         return PauseForChoice(in s, out result);
                     if (idx >= 0)
                         HotPiles.MoveCard(ref s, idx, HotPileKind.Draw, 0);
@@ -1380,7 +1383,7 @@ internal static class HotFoolTarot
             {
                 if (!HotCombatEngine.IsOverOrEnding(in s) && s.HandCount > 0)
                 {
-                    if (!HotCombatEngine.TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Hand, HotChoiceKind.HandCard, cardDefId, HotCustomCardId.None, out int idx))
+                    if (!HotCombatEngine.TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Hand, HotChoiceKind.HandCard, cardDefId, HotCustomCardId.None, out int idx, intent: HotChoiceIntent.CurseExhaustElseDiscard))
                         return PauseForChoice(in s, out result);
                     if (idx >= 0)
                     {

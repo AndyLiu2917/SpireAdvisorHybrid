@@ -27,8 +27,8 @@ internal static class HotPotionPolicy
     {
         if (baseline.HasCentiPrecision && candidate.HasCentiPrecision)
         {
-            int deltaCenti = candidate.NetPersistentHpDeltaCenti - baseline.NetPersistentHpDeltaCenti;
-            return deltaCenti > 0 ? HotRouteQuality.RoundCentiToHp(deltaCenti) : 0;
+            long deltaCenti = (long)candidate.NetPersistentHpDeltaCenti - baseline.NetPersistentHpDeltaCenti;
+            return deltaCenti > 0L ? (int)Math.Min((deltaCenti + 50L) / HotSearchConstants.HpFixedScale, int.MaxValue) : 0;
         }
         return Math.Max(0, baseline.StrategicHpDeficit - candidate.StrategicHpDeficit);
     }
@@ -312,10 +312,23 @@ internal static class HotPotionPolicy
             && optionalPaidCountDelta > 0
             && currentPotionStrategicCost + potionCostDelta > maxOptionalPotionStrategicCost;
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool HasAnyEmptyPotionSlot(in CombatHotState s)
+    {
+        int slotCount = Math.Min((int)s.PotionSlotCount, HotLimits.MaxPotions);
+        for (int i = 0; i < slotCount; i++)
+        {
+            if (s.Potions[i] == 0)
+                return true;
+        }
+        return false;
+    }
+
     /// <summary>
     /// Sound pre-expansion hygiene: returns <c>true</c> only when using <paramref name="def"/> in
-    /// <paramref name="s"/> is provably a zero-effect no-op (exempting forced directives and
-    /// <c>OnPotionUsed</c> relics such as <c>ReptileTrinket</c> / <c>BeltBuckle</c>).
+    /// <paramref name="s"/> is provably a zero-effect no-op, retaining the action whenever it can
+    /// advance a hard potion constraint (<c>Force</c> / <c>RequireAtLeastOne</c>), improve belt
+    /// replacement/procure credit on a full belt, or trigger any potion/empty-hand/heal hook.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool IsProvableNoOpPotionUse(
@@ -323,16 +336,45 @@ internal static class HotPotionPolicy
         HotPotionDef def,
         bool isForced,
         in HotSearchPolicy policy,
-        HotRules? rules = null)
+        HotRules? rules = null,
+        int currentExplicitPotionCount = 0)
     {
         if (isForced || policy.HasOnPotionUsedRelic)
             return false;
+
+        if (policy.EffectivePotionPolicy == SolverPotionPolicy.RequireAtLeastOne
+            && currentExplicitPotionCount < policy.MinimumRequiredPotionUses)
+        {
+            return false;
+        }
+
+        bool beltFullNow = s.PotionSlotCount > 0 && !HasAnyEmptyPotionSlot(in s);
+        if (beltFullNow && policy.ReplacementHpCredit > 0)
+            return false;
+
+        if (!policy.HasSozu
+            && (policy.HasPaidEntropicBrew
+                || policy.HasForcedEntropicBrew
+                || policy.HasAlchemizeInDeck
+                || (s.CombatGeneratedPotionMask != 0 && HasLiveGeneratedPotionGenerator(in s, rules))))
+        {
+            return false;
+        }
+
+        if (rules != null
+            && s.HandCount == 0
+            && (s.DrawCount > 0 || s.DiscardCount > 0)
+            && rules.HasRelic(HotRelicId.UnceasingTop))
+        {
+            return false;
+        }
 
         HotCustomPotionId id = ResolvePotionId(def);
         return id switch
         {
             HotCustomPotionId.Fortifier => s.Player.Block <= 0,
-            HotCustomPotionId.BloodPotion => s.Player.CurrentHp >= s.Player.MaxHp,
+            HotCustomPotionId.BloodPotion => s.Player.CurrentHp >= s.Player.MaxHp
+                && (s.ActiveHookMask & ((ulong)HotHookMask.ModifyHealAmount | (ulong)HotHookMask.AfterHeal)) == 0,
             HotCustomPotionId.DropletOfPrecognition => s.DrawCount == 0,
             HotCustomPotionId.LiquidMemories => s.DiscardCount == 0,
             HotCustomPotionId.TouchOfInsanity => s.HandCount == 0,
@@ -341,7 +383,6 @@ internal static class HotPotionPolicy
             HotCustomPotionId.SwiftPotion => s.DrawCount == 0 && s.DiscardCount == 0,
             HotCustomPotionId.DistilledChaos => s.DrawCount == 0 && s.DiscardCount == 0,
             HotCustomPotionId.BlessingOfTheForge => IsHandAllUpgraded(in s, rules),
-            HotCustomPotionId.EntropicBrew => policy.HasSozu,
             _ => false,
         };
     }
@@ -368,6 +409,29 @@ internal static class HotPotionPolicy
         return true;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool HasLiveGeneratedPotionGenerator(in CombatHotState s, HotRules? rules)
+    {
+        if (rules == null)
+            return true;
+        uint mask = s.CombatGeneratedPotionMask;
+        int slotCount = Math.Min((int)s.PotionSlotCount, HotLimits.MaxPotions);
+        while (mask != 0)
+        {
+            int slot = System.Numerics.BitOperations.TrailingZeroCount(mask);
+            mask &= mask - 1;
+            if (slot >= slotCount)
+                continue;
+            ushort defId = s.Potions[slot];
+            if (defId == 0 || defId >= rules.Potions.Length)
+                continue;
+            HotPotionDef pDef = rules.Potions[defId];
+            if (pDef.CanGenerateUnknown || ResolvePotionId(pDef) == HotCustomPotionId.EntropicBrew)
+                return true;
+        }
+        return false;
+    }
+
     public static int ComputeNetPotionOpportunityCostCenti(
         int optionalPaidRawHpCost, int optionalPaidCount, int alchemizeCount, int endEmptyPotionSlots,
         in HotSearchPolicy policy)
@@ -375,9 +439,12 @@ internal static class HotPotionPolicy
 
     public static int ComputeNetPotionOpportunityCostCenti(
         int optionalPaidRawHpCost, int optionalPaidCount, in HotSearchPolicy policy)
-        => policy.EncounterBossHpRelief == BossHpRelief.RunEnding
-            ? optionalPaidCount * HotSearchConstants.RunEndingPotionTieBreakCenti
-            : optionalPaidRawHpCost * HotSearchConstants.HpFixedScale;
+    {
+        long cost = policy.EncounterBossHpRelief == BossHpRelief.RunEnding
+            ? (long)Math.Max(0, optionalPaidCount) * HotSearchConstants.RunEndingPotionTieBreakCenti
+            : (long)Math.Max(0, optionalPaidRawHpCost) * HotSearchConstants.HpFixedScale;
+        return (int)Math.Min(cost, int.MaxValue);
+    }
 
     /// <summary>
     /// Enforces ONLY hard constraints (forced root potion slots, Disabled, RequireAtLeastOne).
@@ -454,7 +521,10 @@ internal static class HotPotionPolicy
         }
 
         if (canUseFreePotion && (baseline.ProjectedBattleHpLost > policy.BattleHpLostSoFar
+            || baseline.StrategicHpDeficit > 0
+            || baseline.EnemyHp > 0
             || !baseline.AllStrategyTargetsSatisfied || policy.HasNonPotionHealOrUnknownGeneration
+            || policy.HasPotentialGrowthUpside
             || (baseline.EmptyPotionSlots == 0 && policy.BaseReplacementCreditCenti > 0)))
             return true;
 
@@ -507,6 +577,18 @@ internal static class HotPotionPolicy
             && (key.OutstandingStolen > 0 || key.ForfeitsGold))
         {
             return true;
+        }
+
+        // Fast exact small-belt subset retirement: if the root static Paid ceiling (exact joint subset enumeration
+        // for <= 6 paid slots) provably cannot beat this clean 0-potion victory, no paid optional subset can improve on it.
+        if (key.HasCentiPrecision)
+        {
+            HotTrackUpperBound staticPaid = HotEconomicUpperBounds.ComputeStaticPaidCeiling(in policy);
+            if (staticPaid.IsBounded
+                && HotEconomicUpperBounds.CannotBeat(in staticPaid, in key, in policy, allowScoreTie: true))
+            {
+                return false;
+            }
         }
 
         int hpScale = HotRouteQuality.PersistentHpScale(policy.StrategicBossHpRelief);

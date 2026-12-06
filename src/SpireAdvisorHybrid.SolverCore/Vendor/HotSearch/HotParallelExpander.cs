@@ -118,14 +118,21 @@ internal sealed class HotExpansionWorkspace : IDisposable
     internal const int ChoiceTtMask = ChoiceTtSize - 1;
     internal const int LocalProbeCacheSize = 256;
     internal const int LocalProbeCacheMask = LocalProbeCacheSize - 1;
+    internal const int MaxPendingForcedBoundsPerWave = 256;
+    internal const int LocalForcedBoundTableSize = 256;
+    internal const int LocalForcedBoundTableMask = LocalForcedBoundTableSize - 1;
+    internal const int MaxPendingForcedBoundBytesPerWave = (256 * 1024) - HotLimits.MaxPackedStateBytes;
 
     public CombatHotState ParentState;
     public CombatHotState WorkingState;
     public CombatHotState EndTurnPrefixState;
     public CombatHotState ChoiceProbeState;
     public CombatHotState ChoiceProbePreStepState;
+    public CombatHotState ForcedEndTurnBaseState;
+    public CombatHotState ForcedEndTurnWorkState;
     public readonly HotExecScratch Scratch = new();
     public readonly HotExecScratch ChoiceProbeScratch = new();
+    public readonly HotExecScratch ForcedEndTurnScratch = new();
     public readonly HotAction[] ActionBuf = new HotAction[256];
     public readonly HotAction[] ChoiceProbeActionBuf = new HotAction[128];
     public readonly HotChoiceSelection[] ChoiceOptBuf = new HotChoiceSelection[128];
@@ -136,6 +143,9 @@ internal sealed class HotExpansionWorkspace : IDisposable
     public readonly HotResolvedChoice[] ChoiceResolved = new HotResolvedChoice[TurnSetupChoiceResolvedCapacity];
     public readonly HotHash128[] LocalChoiceTt = new HotHash128[ChoiceTtSize];
     public readonly byte[] LocalChoiceTtUsed = new byte[ChoiceTtSize];
+    public readonly HotStateHandle[] LocalChoiceTtHandles = new HotStateHandle[ChoiceTtSize];
+    public readonly HotColdSidecar?[] LocalChoiceTtColds = new HotColdSidecar?[ChoiceTtSize];
+    public bool LocalChoiceTtHasCold;
     public readonly long[] MarginalScoreBuf = new long[128];
     public readonly int[] MarginalOrderBuf = new int[128];
     public readonly byte[] ResolvedSelectedMarks = new byte[TurnSetupChoiceResolvedCapacity];
@@ -157,11 +167,29 @@ internal sealed class HotExpansionWorkspace : IDisposable
     public HotChoiceProbeCacheEntry[] PendingProbeEntries = [];
     public int PendingProbeCount;
 
+    // Certified 1-turn forced-EndTurn lower-bound lookahead buffers (initialized once on coordinator thread
+    // before Workers.Run so ExpandWorker allocates 0 B on the hot path).
+    public HotForcedEndTurnBoundCache? ForcedBoundCacheView;
+    public byte ForcedBoundPolicyId;
+    public HotChoiceSelection[]? ForcedEndTurnOptBuf;
+    public HotChoicePrefix[]? ForcedEndTurnLayerA;
+    public HotChoicePrefix[]? ForcedEndTurnLayerB;
+    public byte[]? ForcedEndTurnPackBuf;
+    public HotPendingForcedBoundEntry[]? PendingForcedBounds;
+    public PackedStateArena? PendingForcedBoundArena;
+    public int[]? LocalForcedBoundIndices;
+    public byte[]? LocalForcedBoundSlotGen;
+    public byte LocalForcedBoundGen;
+    public int PendingForcedBoundCount;
+
     // Per-wave worker telemetry (aggregated deterministically during commit)
     public int WaveTransitions;
     public int WaveDuplicateCardsPruned;
     public int WaveChoiceBranches;
     public int WaveIncumbentPrunes;
+    public int WaveForcedEndTurnPrunes;
+    public int WaveForcedEndTurnCacheHits;
+    public int WaveForcedEndTurnCacheMisses;
     public int WaveEndTurnPrefixCaptures;
     public int WaveEndTurnPrefixReuses;
     public int WaveCapacityExceededDrops;
@@ -169,8 +197,12 @@ internal sealed class HotExpansionWorkspace : IDisposable
     public int WaveBranchTruncations;
     public int WaveActionLimitTruncations;
     public int WaveUnverifiedChoicePrunes;
+    public int WaveNoOpPotionsPruned;
     public bool HitHandChoiceLimit;
     public bool HitPileChoiceLimit;
+    public HotTrackUpperBound WaveDroppedZeroPaidBound;
+    public HotTrackUpperBound WaveDroppedPaidBound;
+    public bool WaveDroppedAnyUnprovenWin;
     public long WaveAllocatedBytes;
     public long WaveChoiceTreeTicks;
     public long WaveChoiceProbeTicks;
@@ -179,6 +211,14 @@ internal sealed class HotExpansionWorkspace : IDisposable
     public long WaveNonChoiceStepTicks;
     public bool MeasurePhasePerformance;
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void PoisonWaveDroppedBounds()
+    {
+        WaveDroppedZeroPaidBound = HotTrackUpperBound.Unbounded;
+        WaveDroppedPaidBound = HotTrackUpperBound.Unbounded;
+        WaveDroppedAnyUnprovenWin = true;
+    }
+
     public void ResetWave()
     {
         if (StagedChildCount > 0)
@@ -186,13 +226,28 @@ internal sealed class HotExpansionWorkspace : IDisposable
             for (int i = 0; i < StagedChildCount; i++)
                 StagedChildren[i].Cold = null;
         }
+        if (LocalChoiceTtHasCold)
+        {
+            Array.Clear(LocalChoiceTtColds);
+            LocalChoiceTtHasCold = false;
+        }
+        if (PendingForcedBoundCount > 0 && PendingForcedBounds != null)
+        {
+            for (int i = 0; i < PendingForcedBoundCount; i++)
+                PendingForcedBounds[i].Cold = null;
+        }
         StagedChildCount = 0;
         StagedChoiceCount = 0;
         PendingProbeCount = 0;
+        PendingForcedBoundCount = 0;
+        ForcedBoundCacheView = null;
         WaveTransitions = 0;
         WaveDuplicateCardsPruned = 0;
         WaveChoiceBranches = 0;
         WaveIncumbentPrunes = 0;
+        WaveForcedEndTurnPrunes = 0;
+        WaveForcedEndTurnCacheHits = 0;
+        WaveForcedEndTurnCacheMisses = 0;
         WaveEndTurnPrefixCaptures = 0;
         WaveEndTurnPrefixReuses = 0;
         WaveCapacityExceededDrops = 0;
@@ -200,8 +255,12 @@ internal sealed class HotExpansionWorkspace : IDisposable
         WaveBranchTruncations = 0;
         WaveActionLimitTruncations = 0;
         WaveUnverifiedChoicePrunes = 0;
+        WaveNoOpPotionsPruned = 0;
         HitHandChoiceLimit = false;
         HitPileChoiceLimit = false;
+        WaveDroppedZeroPaidBound = HotTrackUpperBound.Dead;
+        WaveDroppedPaidBound = HotTrackUpperBound.Dead;
+        WaveDroppedAnyUnprovenWin = false;
         WaveAllocatedBytes = 0;
         WaveChoiceTreeTicks = 0;
         WaveChoiceProbeTicks = 0;
@@ -283,6 +342,7 @@ internal sealed class HotExpansionWorkspace : IDisposable
             return true;
         WaveEmittedByteDrops++;
         WaveCapacityExceededDrops++;
+        PoisonWaveDroppedBounds();
         return false;
     }
 
@@ -291,6 +351,7 @@ internal sealed class HotExpansionWorkspace : IDisposable
         if (StagedChildCount - _parentChildStart < MaxStagedChildrenPerParent)
             return true;
         WaveCapacityExceededDrops++;
+        PoisonWaveDroppedBounds();
         return false;
     }
 
@@ -310,10 +371,126 @@ internal sealed class HotExpansionWorkspace : IDisposable
         StagedChildren[StagedChildCount++] = child;
     }
 
+    public void EnsureForcedEndTurnBuffers()
+    {
+        ForcedEndTurnOptBuf ??= new HotChoiceSelection[128];
+        ForcedEndTurnLayerA ??= new HotChoicePrefix[HotForcedEndTurnBoundEngine.MaxLookaheadChoiceQueue];
+        ForcedEndTurnLayerB ??= new HotChoicePrefix[HotForcedEndTurnBoundEngine.MaxLookaheadChoiceQueue];
+        ForcedEndTurnPackBuf ??= new byte[HotLimits.MaxPackedStateBytes];
+        PendingForcedBounds ??= new HotPendingForcedBoundEntry[MaxPendingForcedBoundsPerWave];
+        PendingForcedBoundArena ??= new PackedStateArena(blockPayloadBytes: MaxPendingForcedBoundBytesPerWave);
+        LocalForcedBoundIndices ??= new int[LocalForcedBoundTableSize];
+        LocalForcedBoundSlotGen ??= new byte[LocalForcedBoundTableSize];
+    }
+
+    public void PrepareForcedEndTurnWave(HotForcedEndTurnBoundCache cache, byte policyId)
+    {
+        EnsureForcedEndTurnBuffers();
+        ForcedBoundCacheView = cache;
+        ForcedBoundPolicyId = policyId;
+        PendingForcedBoundCount = 0;
+        PendingForcedBoundArena!.Reset(retainBlocks: true);
+        if (++LocalForcedBoundGen == 0)
+        {
+            Array.Clear(LocalForcedBoundSlotGen!);
+            LocalForcedBoundGen = 1;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool TryLookupLocalPendingForcedBound(
+        in HotHash128 stateHash,
+        ReadOnlySpan<byte> packedSpan,
+        HotColdSidecar? cold,
+        in HotForcedEndTurnConstraintKey key,
+        out HotTrackUpperBound bound)
+    {
+        if (PendingForcedBoundCount == 0 || LocalForcedBoundIndices == null || LocalForcedBoundSlotGen == null || PendingForcedBounds == null || PendingForcedBoundArena == null)
+        {
+            bound = default;
+            return false;
+        }
+
+        byte gen = LocalForcedBoundGen;
+        int start = (int)(key.ComputeBucketHash(in stateHash) & LocalForcedBoundTableMask);
+        for (int probe = 0; probe < 4; probe++)
+        {
+            int slot = (start + probe) & LocalForcedBoundTableMask;
+            if (LocalForcedBoundSlotGen[slot] != gen)
+                break;
+
+            int entryIdx = LocalForcedBoundIndices[slot];
+            ref readonly HotPendingForcedBoundEntry e = ref PendingForcedBounds[entryIdx];
+            if (e.Hash == stateHash
+                && e.Key.Equals(key)
+                && e.StagedHandle.Length == packedSpan.Length
+                && HotHash.PackedEquals(PendingForcedBoundArena.GetSpan(e.StagedHandle), e.Cold, packedSpan, cold))
+            {
+                bound = e.Bound;
+                return true;
+            }
+        }
+
+        bound = default;
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void TryRecordPendingForcedBound(
+        in HotHash128 stateHash,
+        ReadOnlySpan<byte> packedSpan,
+        HotColdSidecar? cold,
+        in HotForcedEndTurnConstraintKey key,
+        in HotTrackUpperBound bound)
+    {
+        if (PendingForcedBoundCount >= MaxPendingForcedBoundsPerWave
+            || PendingForcedBounds == null
+            || PendingForcedBoundArena == null
+            || LocalForcedBoundIndices == null
+            || LocalForcedBoundSlotGen == null)
+        {
+            return;
+        }
+
+        int aligned = (packedSpan.Length + 7) & ~7;
+        if (PendingForcedBoundArena.TotalCommittedBytes + aligned > MaxPendingForcedBoundBytesPerWave)
+            return;
+
+        Span<byte> dst = PendingForcedBoundArena.Reserve(packedSpan.Length);
+        packedSpan.CopyTo(dst);
+        HotStateHandle handle = PendingForcedBoundArena.CommitReserved(packedSpan.Length);
+
+        int entryIdx = PendingForcedBoundCount++;
+        PendingForcedBounds[entryIdx] = new HotPendingForcedBoundEntry
+        {
+            Hash = stateHash,
+            StagedHandle = handle,
+            Cold = cold,
+            Key = key,
+            Bound = bound,
+        };
+
+        byte gen = LocalForcedBoundGen;
+        int start = (int)(key.ComputeBucketHash(in stateHash) & LocalForcedBoundTableMask);
+        for (int probe = 0; probe < 4; probe++)
+        {
+            int slot = (start + probe) & LocalForcedBoundTableMask;
+            if (LocalForcedBoundSlotGen[slot] != gen)
+            {
+                LocalForcedBoundSlotGen[slot] = gen;
+                LocalForcedBoundIndices[slot] = entryIdx;
+                return;
+            }
+        }
+    }
+
     public void Dispose()
     {
         StagingArena.Dispose();
         ChoiceArena.Dispose();
+        PendingForcedBoundArena?.Dispose();
+        if (PendingForcedBounds != null)
+            Array.Clear(PendingForcedBounds);
         if (StagedChildren.Length > 0)
             ArrayPool<HotStagedChild>.Shared.Return(StagedChildren, clearArray: true);
         if (StagedChoices.Length > 0)
@@ -324,8 +501,11 @@ internal sealed class HotExpansionWorkspace : IDisposable
 internal readonly struct HotWaveExpansionConfig
 {
     public readonly bool AllowPaidOptionalPotions;
+    public readonly bool AllowPaidOptionalPotionsInContinuation;
     public readonly bool AllowZeroCostOptionalPotions;
+    public readonly bool AllowZeroCostOptionalPotionsInContinuation;
     public readonly bool AllowForcedPotions;
+    public readonly bool AllowForcedPotionsInContinuation;
     public readonly int MaxPotionUses;
     public readonly int MaxOptionalPaidPotions;
     public readonly int MaxOptionalPotionStrategicCost;
@@ -342,6 +522,9 @@ internal readonly struct HotWaveExpansionConfig
     public readonly bool ComputeStructSigs;
     public readonly bool RelaxRunEndingOngoingHp;
     public readonly byte ChoiceScreeningTier;
+    public readonly bool DisableDuplicateHandPruning;
+    public readonly bool DisableCertifiedIncumbentPruning;
+    public readonly bool DisableNoOpPotionPruning;
 
     public bool AllowAnyPotions => AllowPaidOptionalPotions || AllowZeroCostOptionalPotions || AllowForcedPotions;
 
@@ -364,11 +547,20 @@ internal readonly struct HotWaveExpansionConfig
         byte choiceScreeningTier = 0,
         int maxOptionalPaidPotions = -1,
         int maxOptionalPotionStrategicCost = -1,
-        int minPaidPotionTurn = 0)
+        int minPaidPotionTurn = 0,
+        bool? allowPaidOptionalPotionsInContinuation = null,
+        bool disableDuplicateHandPruning = false,
+        bool disableCertifiedIncumbentPruning = false,
+        bool disableNoOpPotionPruning = false,
+        bool? allowZeroCostOptionalPotionsInContinuation = null,
+        bool? allowForcedPotionsInContinuation = null)
     {
         AllowPaidOptionalPotions = allowPaidOptionalPotions;
+        AllowPaidOptionalPotionsInContinuation = allowPaidOptionalPotionsInContinuation ?? allowPaidOptionalPotions;
         AllowZeroCostOptionalPotions = allowZeroCostOptionalPotions;
+        AllowZeroCostOptionalPotionsInContinuation = allowZeroCostOptionalPotionsInContinuation ?? allowZeroCostOptionalPotions;
         AllowForcedPotions = allowForcedPotions;
+        AllowForcedPotionsInContinuation = allowForcedPotionsInContinuation ?? allowForcedPotions;
         MaxPotionUses = maxPotionUses;
         MaxOptionalPaidPotions = maxOptionalPaidPotions;
         MaxOptionalPotionStrategicCost = maxOptionalPotionStrategicCost;
@@ -385,6 +577,9 @@ internal readonly struct HotWaveExpansionConfig
         ComputeStructSigs = computeStructSigs;
         RelaxRunEndingOngoingHp = relaxRunEndingOngoingHp;
         ChoiceScreeningTier = choiceScreeningTier;
+        DisableDuplicateHandPruning = disableDuplicateHandPruning;
+        DisableCertifiedIncumbentPruning = disableCertifiedIncumbentPruning;
+        DisableNoOpPotionPruning = disableNoOpPotionPruning;
     }
 }
 
@@ -395,6 +590,10 @@ internal struct HotWaveStats
     public int DuplicateCardsPruned;
     public int ChoiceBranches;
     public int IncumbentPrunes;
+    public int ForcedEndTurnPrunes;
+    public int ForcedEndTurnCacheHits;
+    public int ForcedEndTurnCacheMisses;
+    public int ForcedEndTurnL2Tightens;
     public int TranspositionPrunes;
     public int FingerprintOnlyTranspositionPrunes;
     public int EndTurnPrefixCaptures;
@@ -415,6 +614,7 @@ internal struct HotWaveStats
     public int BranchTruncations;
     public int ActionLimitTruncations;
     public int UnverifiedChoicePrunes;
+    public int NoOpPotionsPruned;
     public bool HitParentLimit;
     public bool HitTurnNodeLimit;
     public bool HitHandChoiceLimit;
@@ -512,12 +712,15 @@ internal sealed class HotParallelExpander : IDisposable
     private int[] _parentSliceCount;
     private int[] _parentProbeStart;
     private int[] _parentProbeCount;
+    private int[] _parentForcedBoundStart;
+    private int[] _parentForcedBoundCount;
     private int _parentMapCapacity;
     private const int SharedProbeCacheSets = 65_536;
     private const int SharedProbeCacheSetMask = SharedProbeCacheSets - 1;
     private const int SharedProbeCacheEntries = SharedProbeCacheSets * 2;
     private HotChoiceProbeCacheEntry[]? _sharedProbeCache;
     private HotRules? _sharedProbeCacheRules;
+    private HotForcedEndTurnBoundCache? _forcedEndTurnCache;
     private HotStagedChild[] _standPatResults = new HotStagedChild[32];
     private bool[] _standPatExecuted = new bool[32];
     private int[] _standPatOwnerWs = new int[32];
@@ -544,9 +747,15 @@ internal sealed class HotParallelExpander : IDisposable
         _parentSliceCount = new int[_parentMapCapacity];
         _parentProbeStart = new int[_parentMapCapacity];
         _parentProbeCount = new int[_parentMapCapacity];
+        _parentForcedBoundStart = new int[_parentMapCapacity];
+        _parentForcedBoundCount = new int[_parentMapCapacity];
     }
 
     public int StandPatCacheCount => _standPatCache.Count;
+
+    public HotTrackUpperBound LastWaveDroppedZeroPaidBound { get; private set; } = HotTrackUpperBound.Dead;
+    public HotTrackUpperBound LastWaveDroppedPaidBound { get; private set; } = HotTrackUpperBound.Dead;
+    public bool LastWaveDroppedAnyUnprovenWin { get; private set; }
 
     public void ClearStandPatCache() => _standPatCache.Clear();
 
@@ -566,6 +775,10 @@ internal sealed class HotParallelExpander : IDisposable
         ref HotWaveStats stats,
         CancellationToken cancellationToken)
     {
+        LastWaveDroppedZeroPaidBound = HotTrackUpperBound.Dead;
+        LastWaveDroppedPaidBound = HotTrackUpperBound.Dead;
+        LastWaveDroppedAnyUnprovenWin = false;
+
         int parentCount = parentIds.Length;
         if (parentCount == 0)
             return default;
@@ -587,6 +800,17 @@ internal sealed class HotParallelExpander : IDisposable
         _jobConfig = config;
         _jobIncumbent = frozenIncumbent;
 
+        bool enableForcedEndTurnLookahead = !config.DisableCertifiedIncumbentPruning
+            && !policy.HasForcedDirectives
+            && HotEvaluator.HasActiveCertifiedIncumbent(in frozenIncumbent);
+        if (enableForcedEndTurnLookahead)
+        {
+            _forcedEndTurnCache ??= new HotForcedEndTurnBoundCache();
+            byte forcedPolicyId = _forcedEndTurnCache.ResolvePolicyId(rules, in policy);
+            for (int w = 0; w < workerCount; w++)
+                _workspaces[w].PrepareForcedEndTurnWave(_forcedEndTurnCache, forcedPolicyId);
+        }
+
         if (workerCount > 1)
         {
             stats.ParallelWaves++;
@@ -601,19 +825,27 @@ internal sealed class HotParallelExpander : IDisposable
         stats.ExpandedParents += parentCount;
         if (config.EndTurnOnly)
             stats.StandPatProbes += parentCount;
-        int stagedNodes = 0, stagedChoices = 0, pendingProbes = 0;
+        int stagedNodes = 0, stagedChoices = 0, pendingProbes = 0, pendingForcedBounds = 0;
         long actualStagedBytes = 0;
+        HotTrackUpperBound waveDroppedZero = HotTrackUpperBound.Dead;
+        HotTrackUpperBound waveDroppedPaid = HotTrackUpperBound.Dead;
+        bool waveDroppedAnyUnprovenWin = false;
+        bool wavePoisoned = false;
         for (int w = 0; w < workerCount; w++)
         {
             HotExpansionWorkspace ws = _workspaces[w];
             stagedNodes += ws.StagedChildCount;
             stagedChoices += ws.StagedChoiceCount;
             pendingProbes += ws.PendingProbeCount;
+            pendingForcedBounds += ws.PendingForcedBoundCount;
             actualStagedBytes += ws.StagingArena.TotalCommittedBytes;
             stats.Transitions += ws.WaveTransitions;
             stats.DuplicateCardsPruned += ws.WaveDuplicateCardsPruned;
             stats.ChoiceBranches += ws.WaveChoiceBranches;
             stats.IncumbentPrunes += ws.WaveIncumbentPrunes;
+            stats.ForcedEndTurnPrunes += ws.WaveForcedEndTurnPrunes;
+            stats.ForcedEndTurnCacheHits += ws.WaveForcedEndTurnCacheHits;
+            stats.ForcedEndTurnCacheMisses += ws.WaveForcedEndTurnCacheMisses;
             stats.EndTurnPrefixCaptures += ws.WaveEndTurnPrefixCaptures;
             stats.EndTurnPrefixReuses += ws.WaveEndTurnPrefixReuses;
             stats.CapacityExceededDrops += ws.WaveCapacityExceededDrops;
@@ -621,6 +853,7 @@ internal sealed class HotParallelExpander : IDisposable
             stats.BranchTruncations += ws.WaveBranchTruncations;
             stats.ActionLimitTruncations += ws.WaveActionLimitTruncations;
             stats.UnverifiedChoicePrunes += ws.WaveUnverifiedChoicePrunes;
+            stats.NoOpPotionsPruned += ws.WaveNoOpPotionsPruned;
             stats.HitHandChoiceLimit |= ws.HitHandChoiceLimit;
             stats.HitPileChoiceLimit |= ws.HitPileChoiceLimit;
             stats.WorkerAllocatedBytes += ws.WaveAllocatedBytes;
@@ -629,6 +862,28 @@ internal sealed class HotParallelExpander : IDisposable
             stats.PackHashCpuTicks += ws.WavePackHashTicks;
             stats.EvalCpuTicks += ws.WaveEvalTicks;
             stats.NonChoiceStepCpuTicks += ws.WaveNonChoiceStepTicks;
+            if (ws.WaveDuplicateCardsPruned > 0
+                || ws.WaveNoOpPotionsPruned > 0
+                || ws.WaveCapacityExceededDrops > 0
+                || ws.WaveUnverifiedChoicePrunes > 0)
+            {
+                wavePoisoned = true;
+            }
+            waveDroppedZero = HotTrackUpperBound.UnionOf(in waveDroppedZero, in ws.WaveDroppedZeroPaidBound);
+            waveDroppedPaid = HotTrackUpperBound.UnionOf(in waveDroppedPaid, in ws.WaveDroppedPaidBound);
+            waveDroppedAnyUnprovenWin |= ws.WaveDroppedAnyUnprovenWin;
+        }
+        if (wavePoisoned)
+        {
+            LastWaveDroppedZeroPaidBound = HotTrackUpperBound.Unbounded;
+            LastWaveDroppedPaidBound = HotTrackUpperBound.Unbounded;
+            LastWaveDroppedAnyUnprovenWin = true;
+        }
+        else
+        {
+            LastWaveDroppedZeroPaidBound = waveDroppedZero;
+            LastWaveDroppedPaidBound = waveDroppedPaid;
+            LastWaveDroppedAnyUnprovenWin = waveDroppedAnyUnprovenWin;
         }
 
         if (pendingProbes > 0)
@@ -670,8 +925,136 @@ internal sealed class HotParallelExpander : IDisposable
             }
         }
 
+        if (pendingForcedBounds > 0 && _forcedEndTurnCache != null)
+        {
+            // Strict deterministic parent-index commit order (exact PackedEquals + ConstraintKey; DOP=1 == DOP=8 exact).
+            for (int p = 0; p < parentCount; p++)
+            {
+                int fbCount = _parentForcedBoundCount[p];
+                if (fbCount <= 0)
+                    continue;
+                HotExpansionWorkspace ws = _workspaces[_parentOwner[p]];
+                if (ws.PendingForcedBounds == null || ws.PendingForcedBoundArena == null)
+                    continue;
+                int fbStart = _parentForcedBoundStart[p];
+                for (int k = 0; k < fbCount; k++)
+                {
+                    ref HotPendingForcedBoundEntry e = ref ws.PendingForcedBounds[fbStart + k];
+                    ReadOnlySpan<byte> stagedPacked = ws.PendingForcedBoundArena.GetSpan(e.StagedHandle);
+                    _forcedEndTurnCache.TryInsert(in e.Hash, stagedPacked, e.Cold, in e.Key, in e.Bound);
+                    e.Cold = null;
+                }
+            }
+            for (int w = 0; w < workerCount; w++)
+                _workspaces[w].PendingForcedBoundCount = 0;
+        }
+
         stats.PeakBatchStagedBytes = Math.Max(stats.PeakBatchStagedBytes, actualStagedBytes);
         return (stagedNodes, stagedChoices, actualStagedBytes);
+    }
+
+    /// <summary>
+    /// Tightens an L2 lossless-prefix turn-boundary node's certified upper bound via cached 1-turn
+    /// forced-<c>EndTurn</c> lookahead when the node is at a provable forced turn boundary under the
+    /// target track permissions (e.g., bricked next-turn hand with zero playable cards and zero allowed potions).
+    /// Runs on the coordinator thread reusing workspace 0 and the shared exact <see cref="HotForcedEndTurnBoundCache"/>.
+    /// </summary>
+    internal HotTrackUpperBound RefineL2FrontierNodeBound(
+        in HotSearchNode node,
+        PackedStateArena mainStateArena,
+        HotRules rules,
+        in HotSearchPolicy policy,
+        in HotTrackUpperBound staticBound,
+        bool allowPaidInContinuation,
+        bool allowFreeInContinuation,
+        bool allowForcedInContinuation,
+        bool paidTrackRequiresSpend,
+        int maxPotionUses,
+        int nodeNetPotionCostCenti,
+        ref HotWaveStats stats,
+        int maxOptionalPaidPotions = -1)
+    {
+        if (staticBound.IsDead || node.StateHandle.Length <= 0)
+            return staticBound;
+
+        HotExpansionWorkspace ws = _workspaces[0];
+        ReadOnlySpan<byte> packedSpan = mainStateArena.GetSpan(node.StateHandle);
+        HotStatePacker.Unpack(packedSpan, ref ws.ParentState);
+
+        HotForcedEndTurnBoundEngine.ResolveContinuationPaidPermissions(
+            in ws.ParentState,
+            node.PotionMask,
+            node.OptionalPaidPotionCount,
+            in policy,
+            allowPaidInContinuation,
+            maxOptionalPaidPotions,
+            out bool allowPaidCont,
+            out bool allowPaidGeneratedCont);
+
+        bool canUseMoreExplicit = maxPotionUses < 0 || node.ExplicitPotionCount < maxPotionUses;
+        if (!HotForcedEndTurnBoundEngine.IsForcedTurnBoundary(
+                in ws.ParentState,
+                node.Cold,
+                rules,
+                in policy,
+                allowPaidCont,
+                allowFreeInContinuation,
+                allowForcedInContinuation,
+                canUseMoreExplicit,
+                allowPaidGeneratedCont))
+        {
+            return staticBound;
+        }
+
+        _forcedEndTurnCache ??= new HotForcedEndTurnBoundCache();
+        ws.EnsureForcedEndTurnBuffers();
+        ws.ForcedEndTurnScratch.OmitMonsterLogOverflow = OmitMonsterLogOverflow && rules.CanOmitMonsterLogOverflow;
+        byte policyId = _forcedEndTurnCache.ResolvePolicyId(rules, in policy);
+
+        HotForcedEndTurnTrackFlags flags = HotForcedEndTurnTrackFlags.None;
+        if (allowPaidCont) flags |= HotForcedEndTurnTrackFlags.AllowPaidInContinuation;
+        if (allowPaidGeneratedCont) flags |= HotForcedEndTurnTrackFlags.AllowPaidGeneratedInContinuation;
+        if (allowFreeInContinuation) flags |= HotForcedEndTurnTrackFlags.AllowFreeInContinuation;
+        if (allowForcedInContinuation) flags |= HotForcedEndTurnTrackFlags.AllowForcedInContinuation;
+        if (paidTrackRequiresSpend) flags |= HotForcedEndTurnTrackFlags.PaidTrackRequiresSpend;
+        if (canUseMoreExplicit) flags |= HotForcedEndTurnTrackFlags.CanUseMoreExplicitPotions;
+
+        HotForcedEndTurnConstraintKey key = new(
+            policyId: policyId,
+            currentPotionMask: node.PotionMask,
+            currentOptionalPaidCount: node.OptionalPaidPotionCount,
+            currentExplicitPotionCount: node.ExplicitPotionCount,
+            currentPotionCount: node.PotionCount,
+            currentNetPotionCostCenti: nodeNetPotionCostCenti,
+            trackFlags: flags);
+
+        HotTrackUpperBound forcedBound;
+        if (_forcedEndTurnCache.TryGet(in node.Hash, packedSpan, node.Cold, in key, out forcedBound))
+        {
+            stats.ForcedEndTurnCacheHits++;
+        }
+        else
+        {
+            stats.ForcedEndTurnCacheMisses++;
+            forcedBound = HotForcedEndTurnBoundEngine.ComputeUncached(
+                in ws.ParentState,
+                node.Cold,
+                rules,
+                in policy,
+                in key,
+                ref ws.ForcedEndTurnBaseState,
+                ref ws.ForcedEndTurnWorkState,
+                ws.ForcedEndTurnScratch,
+                ws.ForcedEndTurnOptBuf!,
+                ws.ForcedEndTurnLayerA!,
+                ws.ForcedEndTurnLayerB!);
+            _forcedEndTurnCache.TryInsert(in node.Hash, packedSpan, node.Cold, in key, in forcedBound);
+        }
+
+        HotTrackUpperBound refined = staticBound.TighterOf(in forcedBound);
+        if (HotTrackUpperBound.CompareLex(in refined, in staticBound) < 0)
+            stats.ForcedEndTurnL2Tightens++;
+        return refined;
     }
 
     public void CommitWave(
@@ -810,6 +1193,7 @@ internal sealed class HotParallelExpander : IDisposable
                     Hash = staged.Hash,
                     StructuralHash = staged.StructuralHash,
                     Score = staged.Eval.Score,
+                    SubtreeHazardFlags = (byte)staged.Summary.SubtreeHazardFlags,
                     RolloutScore = (flags & HotNodeFlags.HasChoiceLookahead) != 0 ? staged.RolloutScore : 0,
                     Cold = staged.Cold,
                     StateHandle = committedHandle,
@@ -1136,6 +1520,7 @@ internal sealed class HotParallelExpander : IDisposable
                 Hash = cached.Hash,
                 StructuralHash = cached.StructuralHash,
                 Score = eval.Score,
+                SubtreeHazardFlags = (byte)summary.SubtreeHazardFlags,
                 RolloutScore = 0,
                 Cold = cached.Cold,
                 StateHandle = committed,
@@ -1290,7 +1675,12 @@ internal sealed class HotParallelExpander : IDisposable
         HotHash128 hash = HotHash.ComputeHash(packedSpan, cold);
         ulong structHash = enableStructuralDedup ? HotHash.ComputeStructuralHash(packedSpan, cold) : 0UL;
 
-        HotFastSummary summary = HotEvaluator.ExtractStage1(in ws.WorkingState, in policy);
+        HotSubtreeHazardFlags parentHazards = (HotSubtreeHazardFlags)parent.SubtreeHazardFlags;
+        bool allowLazyStandPatInherit = policy.CanSubtreeBecomeBounded
+            && parentHazards == HotSubtreeHazardFlags.Scanned
+            && ws.WorkingState.CombatGeneratedPotionMask == 0;
+        HotFastSummary summary = HotEvaluator.ExtractStage1(
+            in ws.WorkingState, in policy, cold, rules, parentHazards, allowLazyStandPatInherit);
         int netPotionCostCenti = HotPotionPolicy.ComputeNetPotionOpportunityCostCenti(
             parent.PotionStrategicCost,
             parent.OptionalPaidPotionCount,
@@ -1358,7 +1748,7 @@ internal sealed class HotParallelExpander : IDisposable
             && (config.MaxPotionUses < 0 || parent.ExplicitPotionCount < config.MaxPotionUses);
         bool canPlayMoreThisTurn = parent.ActionsThisTurn < HotBeamRetention.MaxActionsPerTurn;
 
-        ulong duplicateHandMask = canPlayMoreThisTurn
+        ulong duplicateHandMask = canPlayMoreThisTurn && !config.DisableDuplicateHandPruning
             ? ComputeDuplicateHandMask(in ws.ParentState, parentCold)
             : 0UL;
 
@@ -1386,7 +1776,10 @@ internal sealed class HotParallelExpander : IDisposable
             }
 
             if (actionCount == ws.ActionBuf.Length && ws.ActionBuf[actionCount - 1].Kind != HotActionKind.EndTurn)
+            {
                 ws.WaveBranchTruncations++;
+                RecordDroppedParentBound(ws, in parent, in policy, in config, paidActionOnly: false);
+            }
         }
 
         // Pre-compute duplicate unprotected potion slot mask (only expand lowest-index slot of identical
@@ -1422,10 +1815,15 @@ internal sealed class HotParallelExpander : IDisposable
                 config.MaxCardBranchesPerNode,
                 keepPlayCardAction);
             if (filterPlayCards)
+            {
                 ws.WaveBranchTruncations++;
+                RecordDroppedParentBound(ws, in parent, in policy, in config, paidActionOnly: false);
+            }
         }
 
         int cardBranchesEmitted = 0;
+        bool parentDropRecordedFull = false;
+        bool parentDropRecordedPaid = false;
 
         for (int a = 0; a < actionCount; a++)
         {
@@ -1487,6 +1885,7 @@ internal sealed class HotParallelExpander : IDisposable
                 if (handIdx < 64 && (duplicateHandMask & (1UL << handIdx)) != 0)
                 {
                     ws.WaveDuplicateCardsPruned++;
+                    ws.PoisonWaveDroppedBounds();
                     continue;
                 }
                 if (policy.BrightestFlameEffectiveMaxHpLimit.HasValue && handIdx < ws.ParentState.HandCount)
@@ -1503,6 +1902,11 @@ internal sealed class HotParallelExpander : IDisposable
                 if (!canPlayMoreThisTurn)
                 {
                     ws.WaveActionLimitTruncations++;
+                    if (!parentDropRecordedFull)
+                    {
+                        parentDropRecordedFull = true;
+                        RecordDroppedParentBound(ws, in parent, in policy, in config, paidActionOnly: false);
+                    }
                     continue;
                 }
                 if (filterPlayCards)
@@ -1513,6 +1917,11 @@ internal sealed class HotParallelExpander : IDisposable
                 else if (config.MaxCardBranchesPerNode > 0 && cardBranchesEmitted >= config.MaxCardBranchesPerNode)
                 {
                     ws.WaveBranchTruncations++;
+                    if (!parentDropRecordedFull)
+                    {
+                        parentDropRecordedFull = true;
+                        RecordDroppedParentBound(ws, in parent, in policy, in config, paidActionOnly: false);
+                    }
                     continue;
                 }
 
@@ -1576,11 +1985,31 @@ internal sealed class HotParallelExpander : IDisposable
                 }
 
                 HotPotionDef pDef = rules.Potions[pDefId];
-                if (HotPotionPolicy.IsProvableNoOpPotionUse(in ws.ParentState, pDef, isForced, in policy, rules))
+                if (!config.DisableNoOpPotionPruning
+                    && HotPotionPolicy.IsProvableNoOpPotionUse(
+                        in ws.ParentState, pDef, isForced, in policy, rules, parent.ExplicitPotionCount))
+                {
+                    ws.WaveNoOpPotionsPruned++;
+                    ws.PoisonWaveDroppedBounds();
                     continue;
+                }
                 if (!canPlayMoreThisTurn)
                 {
                     ws.WaveActionLimitTruncations++;
+                    bool paidOnly = optionalPaidCountDelta > 0;
+                    if (!paidOnly)
+                    {
+                        if (!parentDropRecordedFull)
+                        {
+                            parentDropRecordedFull = true;
+                            RecordDroppedParentBound(ws, in parent, in policy, in config, paidActionOnly: false);
+                        }
+                    }
+                    else if (!parentDropRecordedFull && !parentDropRecordedPaid)
+                    {
+                        parentDropRecordedPaid = true;
+                        RecordDroppedParentBound(ws, in parent, in policy, in config, paidActionOnly: true);
+                    }
                     continue;
                 }
 
@@ -2312,6 +2741,11 @@ internal sealed class HotParallelExpander : IDisposable
             ws.ChoiceOptBuf);
         if (rawFirstCount <= 0)
             return;
+        if (rawFirstCount >= ws.ChoiceOptBuf.Length)
+        {
+            ws.WaveBranchTruncations++;
+            RecordDroppedParentBound(ws, in parent, in policy, in config, paidActionOnly: optionalPaidCountDelta > 0);
+        }
 
         HotChoiceKind firstKind = ws.Scratch.PendingChoiceKind;
         ushort firstGroupSeq = ws.Scratch.PendingChoiceGroupSeq;
@@ -2355,6 +2789,7 @@ internal sealed class HotParallelExpander : IDisposable
         int nextExplicit = parent.ExplicitPotionCount + explicitPotionDelta;
         int nextOptionalPaid = parent.OptionalPaidPotionCount + optionalPaidCountDelta;
         int nextPotionCost = parent.PotionStrategicCost + potionCostDelta;
+        ushort nextPotionMask = (ushort)(parent.PotionMask | potionSlotBit);
 
         // Domain-agnostic 2-round coordinate-ascent marginal pre-screening when a multi-pick / optional-subset
         // prompt has combinatorial fanout exceeding the exact exhaustive resolved capacity (zero card-ID hardcoding).
@@ -2367,10 +2802,12 @@ internal sealed class HotParallelExpander : IDisposable
         bool isOptional = (firstGroupFlags & HotChoiceGroupFlags.Optional) != 0;
         bool isUnordered = (firstGroupFlags & HotChoiceGroupFlags.Unordered) != 0;
         bool isStartTurnChoice = parent.Turn == policy.StartTurnNumber;
-        bool shouldScreenOptional = isOptional && optCount > 6
-            && (optCount >= 16
-                || (1 << optCount) > resolvedCap
-                || (!isStartTurnChoice && action.Kind != HotActionKind.TurnSetup && config.ChoiceScreeningTier != 0 && optCount >= 7));
+        bool shouldScreenOptional = isOptional
+            && ((!isUnordered && (optCount >= 6 || (optCount == 5 && resolvedCap < 326)))
+                || (optCount > 6
+                    && (optCount >= 16
+                        || (1 << optCount) > resolvedCap
+                        || (!isStartTurnChoice && action.Kind != HotActionKind.TurnSetup && config.ChoiceScreeningTier != 0 && optCount >= 7))));
         bool shouldScreenFixedK = false;
         if (isMultiPick && !isOptional && optCount > 4)
         {
@@ -2401,13 +2838,17 @@ internal sealed class HotParallelExpander : IDisposable
                 nextExplicit,
                 nextOptionalPaid,
                 nextPotionCost,
+                nextPotionMask,
                 ref optCount,
                 screenedUids,
                 screenedDefIds,
                 out screenedCount,
                 ref resolvedCount);
             if (hasScreenedFilter)
+            {
                 ws.WaveBranchTruncations++;
+                RecordDroppedParentBound(ws, in parent, in policy, in config, paidActionOnly: optionalPaidCountDelta > 0);
+            }
         }
 
         // Canonical UID sort at depth 0 for unordered groups ensures clean deterministic expansion.
@@ -2430,7 +2871,10 @@ internal sealed class HotParallelExpander : IDisposable
 
         int depth0Limit = Math.Min(optCount, layerCap - currCount);
         if (depth0Limit < optCount)
+        {
             ws.WaveBranchTruncations++;
+            RecordDroppedParentBound(ws, in parent, in policy, in config, paidActionOnly: optionalPaidCountDelta > 0);
+        }
         for (int i = 0; i < depth0Limit; i++)
         {
             HotChoiceSelection opt = ws.ChoiceOptBuf[i];
@@ -2494,11 +2938,13 @@ internal sealed class HotParallelExpander : IDisposable
                         in evalLookup,
                         in config,
                         in frozenIncumbent,
+                        action.Kind,
                         in pfx,
                         resolvedCap,
                         nextExplicit,
                         nextOptionalPaid,
                         nextPotionCost,
+                        nextPotionMask,
                         ref resolvedCount);
                 }
                 else if (pfx.Count < HotLimits.MaxChoicesPerAction)
@@ -2527,6 +2973,8 @@ internal sealed class HotParallelExpander : IDisposable
 
                     if (subOptCount <= 0)
                         continue;
+                    if (subOptCount >= ws.ChoiceSubOptBuf.Length)
+                        choiceTreeTruncated = true;
 
                     ushort subGroupSeq = ws.Scratch.PendingChoiceGroupSeq;
                     HotChoiceGroupFlags subGroupFlags = ws.Scratch.PendingChoiceGroupFlags;
@@ -2591,7 +3039,33 @@ internal sealed class HotParallelExpander : IDisposable
         }
 
         if (choiceTreeTruncated || (currCount > 0 && resolvedCount >= resolvedCap))
+        {
             ws.WaveBranchTruncations++;
+            RecordDroppedParentBound(ws, in parent, in policy, in config, paidActionOnly: optionalPaidCountDelta > 0);
+        }
+
+        if (action.Kind == HotActionKind.TurnSetup
+            && (choiceTreeTruncated || hasScreenedFilter || (currCount > 0 && resolvedCount >= resolvedCap))
+            && HasUnsatisfiedHardPotionConstraint(parent.PotionMask, parent.ExplicitPotionCount, in policy))
+        {
+            TryProbeTurnSetupPlayContinuation(
+                ws,
+                in parent,
+                in replayBaseState,
+                replayBaseCold,
+                rules,
+                in policy,
+                in evalLookup,
+                in config,
+                in frozenIncumbent,
+                action,
+                resolvedCap,
+                nextExplicit,
+                nextOptionalPaid,
+                nextPotionCost,
+                nextPotionMask,
+                ref resolvedCount);
+        }
 
         if (resolvedCount <= 0)
             return;
@@ -2642,6 +3116,7 @@ internal sealed class HotParallelExpander : IDisposable
         int nextExplicit,
         int nextOptionalPaid,
         int nextPotionCost,
+        ushort nextPotionMask,
         ref int optCount,
         Span<ushort> screenedUids,
         Span<ushort> screenedDefIds,
@@ -2685,9 +3160,11 @@ internal sealed class HotParallelExpander : IDisposable
             // 2) Directly evaluate greedy cumulative subsets above the exhaustive top-k core
             //    so keeping 1..3 cards and mulliganing 7..9 bricks on a 10-card hand is always explored!
             bool isStartTurnScreen = parent.Turn == policy.StartTurnNumber;
-            int exhaustiveKeep = resolvedCap >= 256
-                ? 7
-                : (!isStartTurnScreen && action.Kind != HotActionKind.TurnSetup && config.ChoiceScreeningTier != 0 ? 5 : 6);
+            int exhaustiveKeep = !isUnordered
+                ? (resolvedCap >= 326 ? 5 : 4)
+                : (resolvedCap >= 256
+                    ? 7
+                    : (!isStartTurnScreen && action.Kind != HotActionKind.TurnSetup && config.ChoiceScreeningTier != 0 ? 5 : 6));
             int maxGreedy = Math.Min(n, HotLimits.MaxChoicesPerAction - 1);
             for (int subsetSize = exhaustiveKeep + 1; subsetSize <= maxGreedy && resolvedCount < resolvedCap; subsetSize++)
             {
@@ -2741,11 +3218,13 @@ internal sealed class HotParallelExpander : IDisposable
                         in evalLookup,
                         in config,
                         in frozenIncumbent,
+                        action.Kind,
                         in greedyPfx,
                         resolvedCap,
                         nextExplicit,
                         nextOptionalPaid,
                         nextPotionCost,
+                        nextPotionMask,
                         ref resolvedCount);
                 }
             }
@@ -3226,6 +3705,51 @@ internal sealed class HotParallelExpander : IDisposable
             isEndTurnStartPrefix, netPotionCostCenti, childActionCount);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool CanLazyInheritSubtreeHazards(
+        HotSubtreeHazardFlags parentHazards,
+        in CombatHotState parentState,
+        in CombatHotState childState,
+        HotActionKind actionKind,
+        bool isTurnOrSetupBoundary,
+        bool hasChoices,
+        bool hasActiveCertifiedIncumbent)
+    {
+        if ((parentHazards & HotSubtreeHazardFlags.Scanned) == 0)
+            return false;
+
+        // Potions can introduce RegenPower, combat-generated potions, or dirty generated cards.
+        if (actionKind == HotActionKind.UsePotion
+            || childState.CombatGeneratedPotionMask != parentState.CombatGeneratedPotionMask)
+        {
+            return false;
+        }
+
+        // Clean-parent monotone inheritance: once proven 0-hazard (only Scanned set), non-potion descendants stay 0-hazard.
+        if (parentHazards == HotSubtreeHazardFlags.Scanned)
+            return true;
+
+        // Dirty parent: always rescan at turn boundaries (EndTurn) and TurnSetup completion boundaries.
+        if (isTurnOrSetupBoundary)
+            return false;
+
+        // Mid-turn dirty micro-steps: without an active certified incumbent, L3 mid-turn pruning cannot fire;
+        // defer rescan until turn boundary (sound conservative superset inheritance).
+        if (!hasActiveCertifiedIncumbent)
+            return true;
+
+        // With an active certified incumbent, only rescan when this step could plausibly clear a hazard
+        // (resolved a choice, changed Exhaust count, played/removed a card decreasing total count e.g. Power,
+        // removed a Power e.g. ShowOffPower, or cleared ModifyHealAmount hook).
+        bool mayClearHazard = hasChoices
+            || childState.ExhaustCount != parentState.ExhaustCount
+            || childState.TotalCardCount < parentState.TotalCardCount
+            || childState.PowerCount < parentState.PowerCount
+            || ((parentHazards & HotSubtreeHazardFlags.ModifyHealHook) != 0
+                && (childState.ActiveHookMask & (ulong)HotHookMask.ModifyHealAmount) == 0);
+        return !mayClearHazard;
+    }
+
     private static void TryRecordResolvedChoice(
         HotExpansionWorkspace ws,
         in HotSearchNode parent,
@@ -3235,11 +3759,13 @@ internal sealed class HotParallelExpander : IDisposable
         in HotEvalLookup evalLookup,
         in HotWaveExpansionConfig config,
         in HotIncumbentBound frozenIncumbent,
+        HotActionKind actionKind,
         in HotChoicePrefix pfx,
         int resolvedCap,
         int nextExplicit,
         int nextOptionalPaid,
         int nextPotionCost,
+        ushort nextPotionMask,
         ref int resolvedCount)
     {
         if (resolvedCount >= resolvedCap)
@@ -3251,42 +3777,126 @@ internal sealed class HotParallelExpander : IDisposable
             return;
         }
 
-        HotFastSummary summary = HotEvaluator.ExtractStage1(in ws.WorkingState, in policy);
+        HotSubtreeHazardFlags parentHazards = (HotSubtreeHazardFlags)parent.SubtreeHazardFlags;
+        bool allowLazyInherit = false;
+        if (policy.CanSubtreeBecomeBounded)
+        {
+            bool isTurnOrSetupBoundary = actionKind == HotActionKind.EndTurn
+                || ws.WorkingState.PlayerTurnNumber != ws.ParentState.PlayerTurnNumber
+                || ((ws.ParentState.CombatFlags & HotCombatFlags.PendingTurnSetup) != 0
+                    && (ws.WorkingState.CombatFlags & HotCombatFlags.PendingTurnSetup) == 0);
+            bool hasActiveIncumbent = !config.DisableCertifiedIncumbentPruning
+                && (frozenIncumbent.HasCertifiedZeroPotionBound || frozenIncumbent.HasCertifiedOverallBound);
+            allowLazyInherit = CanLazyInheritSubtreeHazards(
+                parentHazards,
+                in ws.ParentState,
+                in ws.WorkingState,
+                actionKind,
+                isTurnOrSetupBoundary,
+                hasChoices: true,
+                hasActiveIncumbent);
+        }
+        HotFastSummary summary = HotEvaluator.ExtractStage1(
+            in ws.WorkingState, in policy, branchCold, rules, parentHazards, allowLazyInherit);
         int netPotionCostCenti = HotPotionPolicy.ComputeNetPotionOpportunityCostCenti(
             nextPotionCost,
             nextOptionalPaid,
             in policy);
 
-        if (HotEvaluator.IsPrunedByCertifiedIncumbent(
+        if (!config.DisableCertifiedIncumbentPruning
+            && HotEvaluator.IsPrunedByCertifiedIncumbent(
                 in summary,
                 nextOptionalPaid,
                 nextExplicit,
                 netPotionCostCenti,
                 in frozenIncumbent,
-                in policy))
+                in policy,
+                nextPotionMask,
+                config.AllowPaidOptionalPotionsInContinuation))
         {
             ws.WaveIncumbentPrunes++;
             return;
         }
 
-        long tPh = ws.MeasurePhasePerformance ? Stopwatch.GetTimestamp() : 0;
-        int packedSize = HotStatePacker.ComputePackedSize(in ws.WorkingState);
-        Span<byte> buf = ws.ChoiceArena.Reserve(packedSize);
-        int written = HotStatePacker.Pack(ref ws.WorkingState, ref branchCold, buf, canonicalize: true);
-        ReadOnlySpan<byte> packedSpan = buf[..written];
-        HotHash128 hash = HotHash.ComputeHash(packedSpan, branchCold);
-
-        // Local per-action TT deduplicates equivalent completed post-choice states (e.g. {A,B} == {B,A}).
-        if (!TryInsertLocalChoiceTt(ws, hash))
+        bool prePacked = false;
+        int prePackedLen = 0;
+        HotHash128 prePackedHash = default;
+        if (!config.DisableCertifiedIncumbentPruning
+            && ws.ForcedBoundCacheView != null
+            && !policy.HasForcedDirectives
+            && summary.Outcome == HotCombatOutcome.Ongoing
+            && !summary.IsDefeat
+            && !summary.IsEventDefeat)
         {
-            ws.ChoiceArena.DiscardReserved();
-            ws.WaveUnverifiedChoicePrunes++;
-            if (ws.MeasurePhasePerformance)
-                ws.WavePackHashTicks += Stopwatch.GetTimestamp() - tPh;
-            return;
+            byte explicitDelta = (byte)Math.Clamp(nextExplicit - parent.ExplicitPotionCount, 0, byte.MaxValue);
+            byte autoDelta = DetectAutoPotionDelta(in ws.ParentState, in ws.WorkingState, explicitDelta);
+            int nextTotalPotions = parent.PotionCount + explicitDelta + autoDelta;
+            if (TryCheckForcedEndTurnIncumbentPrune(
+                    ws,
+                    ref ws.WorkingState,
+                    ref branchCold,
+                    rules,
+                    in policy,
+                    in config,
+                    in frozenIncumbent,
+                    nextPotionMask,
+                    nextOptionalPaid,
+                    nextExplicit,
+                    nextTotalPotions,
+                    netPotionCostCenti,
+                    out prePacked,
+                    out prePackedLen,
+                    out prePackedHash))
+            {
+                ws.WaveIncumbentPrunes++;
+                ws.WaveForcedEndTurnPrunes++;
+                return;
+            }
         }
-        ulong structHash = config.EnableStructuralDedup ? HotHash.ComputeStructuralHash(packedSpan, branchCold) : 0UL;
-        HotStateHandle stagedHandle = ws.ChoiceArena.CommitReserved(written);
+
+        long tPh = ws.MeasurePhasePerformance ? Stopwatch.GetTimestamp() : 0;
+        HotStateHandle stagedHandle;
+        ulong structHash;
+        HotHash128 hash;
+        if (prePacked)
+        {
+            ReadOnlySpan<byte> preSpan = ws.ForcedEndTurnPackBuf!.AsSpan(0, prePackedLen);
+            hash = prePackedHash;
+            if (!TryProbeLocalChoiceTt(ws, hash, preSpan, branchCold, out int ttSlot))
+            {
+                if (ws.MeasurePhasePerformance)
+                    ws.WavePackHashTicks += Stopwatch.GetTimestamp() - tPh;
+                return;
+            }
+            structHash = config.EnableStructuralDedup ? HotHash.ComputeStructuralHash(preSpan, branchCold) : 0UL;
+            Span<byte> buf = ws.ChoiceArena.Reserve(prePackedLen);
+            preSpan.CopyTo(buf);
+            stagedHandle = ws.ChoiceArena.CommitReserved(prePackedLen);
+            if (ttSlot >= 0)
+                RecordLocalChoiceTt(ws, ttSlot, hash, stagedHandle, branchCold);
+        }
+        else
+        {
+            int packedSize = HotStatePacker.ComputePackedSize(in ws.WorkingState);
+            Span<byte> buf = ws.ChoiceArena.Reserve(packedSize);
+            int written = HotStatePacker.Pack(ref ws.WorkingState, ref branchCold, buf, canonicalize: true);
+            ReadOnlySpan<byte> packedSpan = buf[..written];
+            hash = HotHash.ComputeHash(packedSpan, branchCold);
+
+            // Local per-action TT deduplicates equivalent completed post-choice states (e.g. {A,B} == {B,A})
+            // with exact HotHash.PackedEquals verification so multi-choice actions remain 100% lossless!
+            if (!TryProbeLocalChoiceTt(ws, hash, packedSpan, branchCold, out int ttSlot))
+            {
+                ws.ChoiceArena.DiscardReserved();
+                if (ws.MeasurePhasePerformance)
+                    ws.WavePackHashTicks += Stopwatch.GetTimestamp() - tPh;
+                return;
+            }
+            structHash = config.EnableStructuralDedup ? HotHash.ComputeStructuralHash(packedSpan, branchCold) : 0UL;
+            stagedHandle = ws.ChoiceArena.CommitReserved(written);
+            if (ttSlot >= 0)
+                RecordLocalChoiceTt(ws, ttSlot, hash, stagedHandle, branchCold);
+        }
         if (ws.MeasurePhasePerformance)
             ws.WavePackHashTicks += Stopwatch.GetTimestamp() - tPh;
 
@@ -3587,7 +4197,45 @@ internal sealed class HotParallelExpander : IDisposable
             SortResolvedIndicesByPrimary(selectedIndices[..selectedCount], ws.ChoiceResolved);
         }
 
+        if (needsPruning
+            && action.Kind == HotActionKind.TurnSetup
+            && HasUnsatisfiedHardPotionConstraint(parent.PotionMask, parent.ExplicitPotionCount, in policy))
+        {
+            EnsureTurnSetupPlayContinuationSelected(
+                ws.ChoiceResolved,
+                resolvedCount,
+                ws.ParentState.PlayerTurnNumber,
+                cap,
+                selectedIndices,
+                ref selectedCount);
+        }
+
         int beforeFilled = CountFilledPotions(in ws.ParentState);
+
+        if (selectedCount < resolvedCount)
+        {
+            Span<byte> emittedMarks = stackalloc byte[resolvedCount];
+            emittedMarks.Clear();
+            for (int sIdx = 0; sIdx < selectedCount; sIdx++)
+                emittedMarks[selectedIndices[sIdx]] = 1;
+            for (int i = 0; i < resolvedCount; i++)
+            {
+                if (emittedMarks[i] == 0)
+                {
+                    RecordDroppedResolvedChoiceBound(
+                        ws,
+                        in parent,
+                        in ws.ChoiceResolved[i],
+                        beforeFilled,
+                        potionCostDelta,
+                        potionSlotBit,
+                        optionalPaidCountDelta,
+                        explicitPotionDelta,
+                        in policy,
+                        in config);
+                }
+            }
+        }
 
         for (int sIdx = 0; sIdx < selectedCount; sIdx++)
         {
@@ -4229,22 +4877,55 @@ internal sealed class HotParallelExpander : IDisposable
             preserveTheft && (eval.HasTheftEscaped || summary.ForfeitsGold || (summary.IsVictory && summary.OutstandingStolen > 0)));
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool TryInsertLocalChoiceTt(HotExpansionWorkspace ws, HotHash128 hash)
+    internal static bool TryProbeLocalChoiceTt(
+        HotExpansionWorkspace ws,
+        HotHash128 hash,
+        ReadOnlySpan<byte> candidatePacked,
+        HotColdSidecar? candidateCold,
+        out int insertSlot)
     {
         int slot = (int)(hash.Lo & HotExpansionWorkspace.ChoiceTtMask);
         for (int probe = 0; probe < HotExpansionWorkspace.ChoiceTtSize; probe++)
         {
             if (ws.LocalChoiceTtUsed[slot] == 0)
             {
-                ws.LocalChoiceTtUsed[slot] = 1;
-                ws.LocalChoiceTt[slot] = hash;
+                insertSlot = slot;
                 return true;
             }
             if (ws.LocalChoiceTt[slot] == hash)
-                return false;
+            {
+                HotStateHandle existingHandle = ws.LocalChoiceTtHandles[slot];
+                if (existingHandle.Length == candidatePacked.Length
+                    && HotHash.PackedEquals(
+                        candidatePacked,
+                        candidateCold,
+                        ws.ChoiceArena.GetSpan(existingHandle),
+                        ws.LocalChoiceTtColds[slot]))
+                {
+                    insertSlot = -1;
+                    return false;
+                }
+            }
             slot = (slot + 1) & HotExpansionWorkspace.ChoiceTtMask;
         }
+        insertSlot = -1;
         return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static void RecordLocalChoiceTt(
+        HotExpansionWorkspace ws,
+        int slot,
+        HotHash128 hash,
+        HotStateHandle handle,
+        HotColdSidecar? cold)
+    {
+        ws.LocalChoiceTtUsed[slot] = 1;
+        ws.LocalChoiceTt[slot] = hash;
+        ws.LocalChoiceTtHandles[slot] = handle;
+        ws.LocalChoiceTtColds[slot] = cold;
+        if (cold != null)
+            ws.LocalChoiceTtHasCold = true;
     }
 
     private static void SortChoiceOptionsByUid(Span<HotChoiceSelection> opts)
@@ -4293,6 +4974,213 @@ internal sealed class HotParallelExpander : IDisposable
                 j--;
             }
             order[j + 1] = key;
+        }
+    }
+
+    private static void RecordDroppedParentBound(
+        HotExpansionWorkspace ws,
+        in HotSearchNode parent,
+        in HotSearchPolicy policy,
+        in HotWaveExpansionConfig config,
+        bool paidActionOnly)
+    {
+        if (parent.IsDefeat || parent.IsEventDefeat)
+            return;
+
+        ws.WaveDroppedAnyUnprovenWin = true;
+        bool needZero = !paidActionOnly
+            && parent.OptionalPaidPotionCount == 0
+            && ws.WaveDroppedZeroPaidBound.IsBounded;
+        bool needPaid = config.AllowPaidOptionalPotionsInContinuation
+            && ws.WaveDroppedPaidBound.IsBounded;
+        if (!needZero && !needPaid)
+            return;
+
+        int activeRegenStacks = 0;
+        ushort regenDefId = policy.RegenPowerDefId;
+        if (regenDefId != 0)
+        {
+            int powerCount = ws.ParentState.PowerCount;
+            for (int i = 0; i < powerCount; i++)
+            {
+                ref readonly HotPower p = ref ws.ParentState.Powers[i];
+                if (p.OwnerSlot == 0 && p.PowerDefId == regenDefId)
+                    activeRegenStacks += p.Amount;
+            }
+        }
+
+        int parentMaxHp = ws.ParentState.Player.MaxHp;
+        ushort generatedMask = ws.ParentState.CombatGeneratedPotionMask;
+        bool forfeitsGold = (parent.Flags & HotNodeFlags.ForfeitsGold) != 0;
+
+        if (needZero)
+        {
+            HotTrackUpperBound zBound = HotEconomicUpperBounds.ComputeZeroPaidTrackNodeBound(
+                playerHp: parent.PlayerHp,
+                playerMaxHp: parentMaxHp,
+                deathSaveUseCount: parent.DeathSaveUseCount,
+                potionInventoryCreditHp: parent.PotionInventoryCreditHp,
+                emptyPotionSlots: parent.EmptyPotionSlots,
+                potionMask: parent.PotionMask,
+                optionalPaidPotionCount: parent.OptionalPaidPotionCount,
+                hpLost: parent.HpLost,
+                potionCount: parent.PotionCount,
+                turn: parent.Turn,
+                forfeitsGold: forfeitsGold,
+                outstandingStolen: parent.OutstandingStolen,
+                isVictory: false,
+                isDefeatOrEventDefeat: false,
+                enemyHp: 0,
+                score: long.MaxValue,
+                in policy,
+                activeRegenStacks: activeRegenStacks,
+                combatGeneratedPotionMask: generatedMask,
+                playerMaxHpOverflowed: false,
+                currentExplicitPotionCount: parent.ExplicitPotionCount,
+                maxPotionUses: config.MaxPotionUses,
+                maxOptionalPaidPotions: config.MaxOptionalPaidPotions,
+                subtreeHazards: (HotSubtreeHazardFlags)parent.SubtreeHazardFlags,
+                nodeGrowthHpCredit: parent.GrowthHpCredit,
+                nodeAlchemizeCount: parent.AlchemizeCount,
+                nodeGrowthRewardCount: parent.GrowthRewardCount);
+            ws.WaveDroppedZeroPaidBound = HotTrackUpperBound.UnionOf(in ws.WaveDroppedZeroPaidBound, in zBound);
+        }
+
+        if (needPaid)
+        {
+            HotTrackUpperBound pBound = HotEconomicUpperBounds.ComputePaidTrackNodeBound(
+                playerHp: parent.PlayerHp,
+                playerMaxHp: parentMaxHp,
+                deathSaveUseCount: parent.DeathSaveUseCount,
+                potionInventoryCreditHp: parent.PotionInventoryCreditHp,
+                emptyPotionSlots: parent.EmptyPotionSlots,
+                potionMask: parent.PotionMask,
+                optionalPaidPotionCount: parent.OptionalPaidPotionCount,
+                potionStrategicCost: parent.PotionStrategicCost,
+                hpLost: parent.HpLost,
+                potionCount: parent.PotionCount,
+                turn: parent.Turn,
+                forfeitsGold: forfeitsGold,
+                outstandingStolen: parent.OutstandingStolen,
+                isVictory: false,
+                isDefeatOrEventDefeat: false,
+                enemyHp: 0,
+                score: long.MaxValue,
+                in policy,
+                activeRegenStacks: activeRegenStacks,
+                combatGeneratedPotionMask: generatedMask,
+                playerMaxHpOverflowed: false,
+                currentExplicitPotionCount: parent.ExplicitPotionCount,
+                maxPotionUses: config.MaxPotionUses,
+                maxOptionalPaidPotions: config.MaxOptionalPaidPotions,
+                subtreeHazards: (HotSubtreeHazardFlags)parent.SubtreeHazardFlags,
+                nodeGrowthHpCredit: parent.GrowthHpCredit,
+                nodeAlchemizeCount: parent.AlchemizeCount,
+                nodeGrowthRewardCount: parent.GrowthRewardCount);
+            ws.WaveDroppedPaidBound = HotTrackUpperBound.UnionOf(in ws.WaveDroppedPaidBound, in pBound);
+        }
+    }
+
+    private static void RecordDroppedResolvedChoiceBound(
+        HotExpansionWorkspace ws,
+        in HotSearchNode parent,
+        in HotResolvedChoice cand,
+        int beforeFilled,
+        int potionCostDelta,
+        ushort potionSlotBit,
+        byte optionalPaidCountDelta,
+        byte explicitPotionDelta,
+        in HotSearchPolicy policy,
+        in HotWaveExpansionConfig config)
+    {
+        if (cand.Summary.IsDefeat || cand.Summary.IsEventDefeat)
+            return;
+
+        ws.WaveDroppedAnyUnprovenWin = true;
+
+        byte candOptionalPaid = (byte)Math.Min(byte.MaxValue, parent.OptionalPaidPotionCount + optionalPaidCountDelta);
+        bool needZero = candOptionalPaid == 0 && ws.WaveDroppedZeroPaidBound.IsBounded;
+        bool needPaid = config.AllowPaidOptionalPotionsInContinuation
+            && ws.WaveDroppedPaidBound.IsBounded
+            && !(cand.Summary.IsVictory && candOptionalPaid == 0);
+        if (!needZero && !needPaid)
+            return;
+
+        int afterFilled = Math.Max(0, Math.Min((int)ws.ParentState.PotionSlotCount, HotLimits.MaxPotions) - cand.Summary.EmptyPotionSlots);
+        int totalConsumed = Math.Max(0, beforeFilled - afterFilled);
+        byte autoPotionDelta = totalConsumed > explicitPotionDelta ? (byte)(totalConsumed - explicitPotionDelta) : (byte)0;
+        byte totalPotionDelta = (byte)(explicitPotionDelta + autoPotionDelta);
+        int candPotionCount = Math.Min(byte.MaxValue, parent.PotionCount + totalPotionDelta);
+        int candExplicitPotionCount = Math.Min(byte.MaxValue, parent.ExplicitPotionCount + explicitPotionDelta);
+        ushort candPotionMask = (ushort)(parent.PotionMask | potionSlotBit);
+        int candPotionCost = parent.PotionStrategicCost + potionCostDelta;
+        bool isVictory = cand.Summary.IsVictory;
+
+        if (needZero)
+        {
+            HotTrackUpperBound zBound = HotEconomicUpperBounds.ComputeZeroPaidTrackNodeBound(
+                playerHp: cand.Summary.PlayerHp,
+                playerMaxHp: cand.Summary.PlayerMaxHp,
+                deathSaveUseCount: cand.Summary.DeathSaveUseCount,
+                potionInventoryCreditHp: cand.Summary.PotionInventoryCreditHp,
+                emptyPotionSlots: cand.Summary.EmptyPotionSlots,
+                potionMask: candPotionMask,
+                optionalPaidPotionCount: candOptionalPaid,
+                hpLost: cand.Summary.HpLost,
+                potionCount: candPotionCount,
+                turn: cand.Summary.Turn,
+                forfeitsGold: cand.Summary.ForfeitsGold,
+                outstandingStolen: cand.Summary.OutstandingStolen,
+                isVictory: isVictory,
+                isDefeatOrEventDefeat: false,
+                enemyHp: cand.Summary.EnemyHpSum,
+                score: cand.Eval.Score,
+                in policy,
+                activeRegenStacks: cand.Summary.ActiveRegenStacks,
+                combatGeneratedPotionMask: cand.Summary.CombatGeneratedPotionMask,
+                playerMaxHpOverflowed: false,
+                currentExplicitPotionCount: candExplicitPotionCount,
+                maxPotionUses: config.MaxPotionUses,
+                maxOptionalPaidPotions: config.MaxOptionalPaidPotions,
+                subtreeHazards: cand.Summary.SubtreeHazardFlags,
+                nodeGrowthHpCredit: cand.Summary.GrowthHpCredit,
+                nodeAlchemizeCount: cand.Summary.AlchemizeCount,
+                nodeGrowthRewardCount: cand.Summary.GrowthRewardCount);
+            ws.WaveDroppedZeroPaidBound = HotTrackUpperBound.UnionOf(in ws.WaveDroppedZeroPaidBound, in zBound);
+        }
+
+        if (needPaid)
+        {
+            HotTrackUpperBound pBound = HotEconomicUpperBounds.ComputePaidTrackNodeBound(
+                playerHp: cand.Summary.PlayerHp,
+                playerMaxHp: cand.Summary.PlayerMaxHp,
+                deathSaveUseCount: cand.Summary.DeathSaveUseCount,
+                potionInventoryCreditHp: cand.Summary.PotionInventoryCreditHp,
+                emptyPotionSlots: cand.Summary.EmptyPotionSlots,
+                potionMask: candPotionMask,
+                optionalPaidPotionCount: candOptionalPaid,
+                potionStrategicCost: candPotionCost,
+                hpLost: cand.Summary.HpLost,
+                potionCount: candPotionCount,
+                turn: cand.Summary.Turn,
+                forfeitsGold: cand.Summary.ForfeitsGold,
+                outstandingStolen: cand.Summary.OutstandingStolen,
+                isVictory: isVictory,
+                isDefeatOrEventDefeat: false,
+                enemyHp: cand.Summary.EnemyHpSum,
+                score: cand.Eval.Score,
+                in policy,
+                activeRegenStacks: cand.Summary.ActiveRegenStacks,
+                combatGeneratedPotionMask: cand.Summary.CombatGeneratedPotionMask,
+                playerMaxHpOverflowed: false,
+                currentExplicitPotionCount: candExplicitPotionCount,
+                maxPotionUses: config.MaxPotionUses,
+                maxOptionalPaidPotions: config.MaxOptionalPaidPotions,
+                subtreeHazards: cand.Summary.SubtreeHazardFlags,
+                nodeGrowthHpCredit: cand.Summary.GrowthHpCredit,
+                nodeAlchemizeCount: cand.Summary.AlchemizeCount,
+                nodeGrowthRewardCount: cand.Summary.GrowthRewardCount);
+            ws.WaveDroppedPaidBound = HotTrackUpperBound.UnionOf(in ws.WaveDroppedPaidBound, in pBound);
         }
     }
 
@@ -4350,7 +5238,27 @@ internal sealed class HotParallelExpander : IDisposable
         byte autoPotionDelta = DetectAutoPotionDelta(in ws.ParentState, in ws.WorkingState, explicitPotionDelta);
         byte totalPotionDelta = (byte)(explicitPotionDelta + autoPotionDelta);
 
-        HotFastSummary summary = HotEvaluator.ExtractStage1(in ws.WorkingState, in policy);
+        HotSubtreeHazardFlags parentHazards = (HotSubtreeHazardFlags)parent.SubtreeHazardFlags;
+        bool allowLazyInherit = false;
+        if (policy.CanSubtreeBecomeBounded)
+        {
+            bool isTurnOrSetupBoundary = action.Kind == HotActionKind.EndTurn
+                || ws.WorkingState.PlayerTurnNumber != ws.ParentState.PlayerTurnNumber
+                || ((ws.ParentState.CombatFlags & HotCombatFlags.PendingTurnSetup) != 0
+                    && (ws.WorkingState.CombatFlags & HotCombatFlags.PendingTurnSetup) == 0);
+            bool hasActiveIncumbent = !config.DisableCertifiedIncumbentPruning
+                && (frozenIncumbent.HasCertifiedZeroPotionBound || frozenIncumbent.HasCertifiedOverallBound);
+            allowLazyInherit = CanLazyInheritSubtreeHazards(
+                parentHazards,
+                in ws.ParentState,
+                in ws.WorkingState,
+                action.Kind,
+                isTurnOrSetupBoundary,
+                hasChoices: choices.Length > 0,
+                hasActiveIncumbent);
+        }
+        HotFastSummary summary = HotEvaluator.ExtractStage1(
+            in ws.WorkingState, in policy, childCold, rules, parentHazards, allowLazyInherit);
 
         int nextExplicit = parent.ExplicitPotionCount + explicitPotionDelta;
         int nextOptionalPaid = parent.OptionalPaidPotionCount + optionalPaidCountDelta;
@@ -4361,30 +5269,86 @@ internal sealed class HotParallelExpander : IDisposable
             nextOptionalPaid,
             in policy);
 
-        if (HotEvaluator.IsPrunedByCertifiedIncumbent(
+        ushort nextPotionMask = (ushort)(parent.PotionMask | potionSlotBit);
+        if (!config.DisableCertifiedIncumbentPruning
+            && HotEvaluator.IsPrunedByCertifiedIncumbent(
                 in summary,
                 nextOptionalPaid,
                 nextExplicit,
                 netPotionCostCenti,
                 in frozenIncumbent,
-                in policy))
+                in policy,
+                nextPotionMask,
+                config.AllowPaidOptionalPotionsInContinuation,
+                config.MaxPotionUses,
+                config.MaxOptionalPaidPotions))
         {
             ws.WaveIncumbentPrunes++;
             return;
+        }
+
+        bool prePacked = false;
+        int prePackedLen = 0;
+        HotHash128 prePackedHash = default;
+        if (!config.DisableCertifiedIncumbentPruning
+            && ws.ForcedBoundCacheView != null
+            && !policy.HasForcedDirectives
+            && summary.Outcome == HotCombatOutcome.Ongoing
+            && !summary.IsDefeat
+            && !summary.IsEventDefeat)
+        {
+            int nextTotalPotions = parent.PotionCount + totalPotionDelta;
+            if (TryCheckForcedEndTurnIncumbentPrune(
+                    ws,
+                    ref ws.WorkingState,
+                    ref childCold,
+                    rules,
+                    in policy,
+                    in config,
+                    in frozenIncumbent,
+                    nextPotionMask,
+                    nextOptionalPaid,
+                    nextExplicit,
+                    nextTotalPotions,
+                    netPotionCostCenti,
+                    out prePacked,
+                    out prePackedLen,
+                    out prePackedHash))
+            {
+                ws.WaveIncumbentPrunes++;
+                ws.WaveForcedEndTurnPrunes++;
+                return;
+            }
         }
 
         if (!ws.CanStageChild())
             return;
 
         long tPh = ws.MeasurePhasePerformance ? Stopwatch.GetTimestamp() : 0;
-        int packedSize = HotStatePacker.ComputePackedSize(in ws.WorkingState);
-        if (!ws.CanStagePackedState(packedSize))
-            return;
-        Span<byte> buf = ws.StagingArena.Reserve(packedSize);
-        int written = HotStatePacker.Pack(ref ws.WorkingState, ref childCold, buf, canonicalize: true);
-        HotStateHandle stagedHandle = ws.StagingArena.CommitReserved(written);
-        ReadOnlySpan<byte> packedSpan = ws.StagingArena.GetSpan(stagedHandle);
-        HotHash128 hash = HotHash.ComputeHash(packedSpan, childCold);
+        HotStateHandle stagedHandle;
+        ReadOnlySpan<byte> packedSpan;
+        HotHash128 hash;
+        if (prePacked)
+        {
+            if (!ws.CanStagePackedState(prePackedLen))
+                return;
+            Span<byte> buf = ws.StagingArena.Reserve(prePackedLen);
+            ws.ForcedEndTurnPackBuf!.AsSpan(0, prePackedLen).CopyTo(buf);
+            stagedHandle = ws.StagingArena.CommitReserved(prePackedLen);
+            packedSpan = ws.StagingArena.GetSpan(stagedHandle);
+            hash = prePackedHash;
+        }
+        else
+        {
+            int packedSize = HotStatePacker.ComputePackedSize(in ws.WorkingState);
+            if (!ws.CanStagePackedState(packedSize))
+                return;
+            Span<byte> buf = ws.StagingArena.Reserve(packedSize);
+            int written = HotStatePacker.Pack(ref ws.WorkingState, ref childCold, buf, canonicalize: true);
+            stagedHandle = ws.StagingArena.CommitReserved(written);
+            packedSpan = ws.StagingArena.GetSpan(stagedHandle);
+            hash = HotHash.ComputeHash(packedSpan, childCold);
+        }
         ulong structHash = config.EnableStructuralDedup ? HotHash.ComputeStructuralHash(packedSpan, childCold) : 0UL;
         if (ws.MeasurePhasePerformance)
             ws.WavePackHashTicks += Stopwatch.GetTimestamp() - tPh;
@@ -4455,7 +5419,358 @@ internal sealed class HotParallelExpander : IDisposable
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static byte DetectAutoPotionDelta(
+    private static bool TryCheckForcedEndTurnIncumbentPrune(
+        HotExpansionWorkspace ws,
+        ref CombatHotState workingState,
+        ref HotColdSidecar? cold,
+        HotRules rules,
+        in HotSearchPolicy policy,
+        in HotWaveExpansionConfig config,
+        in HotIncumbentBound frozenIncumbent,
+        ushort nextPotionMask,
+        int nextOptionalPaid,
+        int nextExplicit,
+        int nextTotalPotions,
+        int netPotionCostCenti,
+        out bool prePacked,
+        out int prePackedLen,
+        out HotHash128 prePackedHash)
+    {
+        prePacked = false;
+        prePackedLen = 0;
+        prePackedHash = default;
+
+        HotForcedEndTurnBoundEngine.ResolveContinuationPaidPermissions(
+            in workingState,
+            nextPotionMask,
+            nextOptionalPaid,
+            in policy,
+            config.AllowPaidOptionalPotionsInContinuation,
+            config.MaxOptionalPaidPotions,
+            out bool allowPaidCont,
+            out bool allowPaidGeneratedCont);
+        bool allowFreeCont = config.AllowZeroCostOptionalPotionsInContinuation;
+        bool allowForcedCont = config.AllowForcedPotionsInContinuation;
+        bool canUseMoreExplicit = config.MaxPotionUses < 0 || nextExplicit < config.MaxPotionUses;
+
+        if (!HotForcedEndTurnBoundEngine.IsForcedTurnBoundary(
+                in workingState,
+                cold,
+                rules,
+                in policy,
+                allowPaidCont,
+                allowFreeCont,
+                allowForcedCont,
+                canUseMoreExplicit,
+                allowPaidGeneratedCont))
+        {
+            return false;
+        }
+
+        // Canonicalize & pack once into workspace buffer (0 B alloc; reused directly if node survives).
+        byte[] packBuf = ws.ForcedEndTurnPackBuf!;
+        int packedLen = HotStatePacker.Pack(ref workingState, ref cold, packBuf, canonicalize: true);
+        ReadOnlySpan<byte> packedSpan = packBuf.AsSpan(0, packedLen);
+        HotHash128 stateHash = HotHash.ComputeHash(packedSpan, cold);
+        prePacked = true;
+        prePackedLen = packedLen;
+        prePackedHash = stateHash;
+
+        HotForcedEndTurnTrackFlags flags = HotForcedEndTurnTrackFlags.None;
+        if (allowPaidCont) flags |= HotForcedEndTurnTrackFlags.AllowPaidInContinuation;
+        if (allowPaidGeneratedCont) flags |= HotForcedEndTurnTrackFlags.AllowPaidGeneratedInContinuation;
+        if (allowFreeCont) flags |= HotForcedEndTurnTrackFlags.AllowFreeInContinuation;
+        if (allowForcedCont) flags |= HotForcedEndTurnTrackFlags.AllowForcedInContinuation;
+        if (canUseMoreExplicit) flags |= HotForcedEndTurnTrackFlags.CanUseMoreExplicitPotions;
+
+        HotForcedEndTurnConstraintKey key = new(
+            policyId: ws.ForcedBoundPolicyId,
+            currentPotionMask: nextPotionMask,
+            currentOptionalPaidCount: (byte)Math.Clamp(nextOptionalPaid, 0, byte.MaxValue),
+            currentExplicitPotionCount: (byte)Math.Clamp(nextExplicit, 0, byte.MaxValue),
+            currentPotionCount: (byte)Math.Clamp(nextTotalPotions, 0, byte.MaxValue),
+            currentNetPotionCostCenti: netPotionCostCenti,
+            trackFlags: flags);
+
+        HotTrackUpperBound forcedBound;
+        if (ws.ForcedBoundCacheView!.TryGet(in stateHash, packedSpan, cold, in key, out forcedBound)
+            || ws.TryLookupLocalPendingForcedBound(in stateHash, packedSpan, cold, in key, out forcedBound))
+        {
+            ws.WaveForcedEndTurnCacheHits++;
+        }
+        else
+        {
+            ws.WaveForcedEndTurnCacheMisses++;
+            forcedBound = HotForcedEndTurnBoundEngine.ComputeUncached(
+                in workingState,
+                cold,
+                rules,
+                in policy,
+                in key,
+                ref ws.ForcedEndTurnBaseState,
+                ref ws.ForcedEndTurnWorkState,
+                ws.ForcedEndTurnScratch,
+                ws.ForcedEndTurnOptBuf!,
+                ws.ForcedEndTurnLayerA!,
+                ws.ForcedEndTurnLayerB!);
+            ws.TryRecordPendingForcedBound(in stateHash, packedSpan, cold, in key, in forcedBound);
+        }
+
+        return HotEvaluator.IsBoundPrunedByCertifiedIncumbent(
+            in forcedBound,
+            nextOptionalPaid,
+            nextExplicit,
+            in frozenIncumbent,
+            in policy,
+            allowPaidCont || allowPaidGeneratedCont);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool HasUnsatisfiedHardPotionConstraint(
+        ushort potionMask,
+        int explicitPotionCount,
+        in HotSearchPolicy policy)
+        => policy.HasHardPotionConstraint
+            && ((potionMask & policy.ForcedPotionSlotMask) != policy.ForcedPotionSlotMask
+                || (policy.EffectivePotionPolicy == SolverPotionPolicy.RequireAtLeastOne
+                    && explicitPotionCount < policy.MinimumRequiredPotionUses));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsSurvivingOngoing(in HotFastSummary summary)
+        => summary.Outcome == HotCombatOutcome.Ongoing && !summary.IsDefeat && !summary.IsEventDefeat;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsHandCardSlyByUid(in CombatHotState state, ushort cardUid)
+    {
+        int handCount = state.HandCount;
+        for (int i = 0; i < handCount; i++)
+        {
+            if (state.Cards[i].CardUid == cardUid)
+            {
+                return (state.Cards[i].LocalKeywordsMask & HotCardKeywordMask.Sly) != 0
+                    || (state.Cards[i].Flags & HotCardFlags.IsSlyThisTurn) != 0;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// When a Depth-0 <see cref="HotActionKind.TurnSetup"/> choice tree truncates under an unsatisfied
+    /// hard potion constraint and every resolved branch ended combat before <c>Play</c> phase,
+    /// greedily probes one non-Sly / optional-skip continuation (0 B heap allocation) so a legal
+    /// <c>Play</c>-phase branch with potion opportunity is not lost to screening or cap truncation.
+    /// </summary>
+    private static void TryProbeTurnSetupPlayContinuation(
+        HotExpansionWorkspace ws,
+        in HotSearchNode parent,
+        in CombatHotState replayBaseState,
+        HotColdSidecar? replayBaseCold,
+        HotRules rules,
+        in HotSearchPolicy policy,
+        in HotEvalLookup evalLookup,
+        in HotWaveExpansionConfig config,
+        in HotIncumbentBound frozenIncumbent,
+        HotAction action,
+        int resolvedCap,
+        int nextExplicit,
+        int nextOptionalPaid,
+        int nextPotionCost,
+        ushort nextPotionMask,
+        ref int resolvedCount)
+    {
+        for (int i = 0; i < resolvedCount; i++)
+        {
+            if (IsSurvivingOngoing(in ws.ChoiceResolved[i].Summary))
+                return;
+        }
+
+        HotChoicePrefix pfx = default;
+        for (int step = 0; step <= HotLimits.MaxChoicesPerAction; step++)
+        {
+            CombatHotState.CopyLiveFrom(in replayBaseState, ref ws.WorkingState);
+            HotColdSidecar? branchCold = replayBaseCold;
+            ws.WaveChoiceBranches++;
+
+            HotStepResult res;
+            try
+            {
+                res = HotCombatEngine.Step(ref ws.WorkingState, ref branchCold, rules, ws.Scratch, action, pfx.AsSpan());
+            }
+            catch (HotCapacityExceededException)
+            {
+                return;
+            }
+
+            if (!res.Executed)
+                return;
+
+            if (!res.NeedsChoice)
+            {
+                bool isOngoingSurviving = ws.WorkingState.TerminalOutcome == HotCombatOutcome.Ongoing
+                    && (ws.WorkingState.Player.Flags & HotCreatureFlags.Alive) != 0
+                    && (ws.WorkingState.CombatFlags & (HotCombatFlags.IsAboutToLose | HotCombatFlags.BattlewornDummyTimedOut)) == 0;
+                if (!isOngoingSurviving)
+                    return;
+
+                bool evicted = false;
+                HotResolvedChoice saved = default;
+                if (resolvedCount >= resolvedCap && resolvedCap > 0)
+                {
+                    saved = ws.ChoiceResolved[resolvedCount - 1];
+                    ws.ChoiceResolved[resolvedCount - 1].Cold = null;
+                    resolvedCount--;
+                    evicted = true;
+                }
+
+                int before = resolvedCount;
+                ws.WaveTransitions++;
+                TryRecordResolvedChoice(
+                    ws,
+                    in parent,
+                    branchCold,
+                    rules,
+                    in policy,
+                    in evalLookup,
+                    in config,
+                    in frozenIncumbent,
+                    action.Kind,
+                    in pfx,
+                    resolvedCap,
+                    nextExplicit,
+                    nextOptionalPaid,
+                    nextPotionCost,
+                    nextPotionMask,
+                    ref resolvedCount);
+
+                if (evicted && resolvedCount == before)
+                    ws.ChoiceResolved[resolvedCount++] = saved;
+                return;
+            }
+
+            if (pfx.Count >= HotLimits.MaxChoicesPerAction)
+                return;
+
+            int subCount;
+            try
+            {
+                subCount = HotCombatEngine.EnumerateChoiceOptions(
+                    in ws.WorkingState,
+                    branchCold,
+                    rules,
+                    ws.Scratch,
+                    ws.ChoiceSubOptBuf);
+            }
+            catch (HotCapacityExceededException)
+            {
+                return;
+            }
+
+            if (subCount <= 0)
+                return;
+
+            HotChoiceSelection chosen;
+            if (ws.Scratch.PendingChoiceMin == 0)
+            {
+                chosen = new HotChoiceSelection(HotChoiceKind.None, 0, 0);
+            }
+            else if (ws.Scratch.PendingChoiceKind == HotChoiceKind.HandCard)
+            {
+                int bestIdx = -1;
+                int bestPriority = -1; // 2 = non-Sly, 1 = non-Attack Sly, 0 = any non-None
+                for (int i = 0; i < subCount; i++)
+                {
+                    HotChoiceSelection opt = ws.ChoiceSubOptBuf[i];
+                    if (opt.Kind == HotChoiceKind.None)
+                        continue;
+                    int priority;
+                    if (!IsHandCardSlyByUid(in ws.WorkingState, opt.CardUidOrIndex))
+                        priority = 2;
+                    else if (opt.CardDefId < rules.Cards.Length && rules.Cards[opt.CardDefId].Type != CardType.Attack)
+                        priority = 1;
+                    else
+                        priority = 0;
+
+                    if (priority > bestPriority)
+                    {
+                        bestPriority = priority;
+                        bestIdx = i;
+                        if (priority == 2)
+                            break;
+                    }
+                }
+                chosen = bestIdx >= 0 ? ws.ChoiceSubOptBuf[bestIdx] : ws.ChoiceSubOptBuf[0];
+            }
+            else
+            {
+                chosen = ws.ChoiceSubOptBuf[0];
+                for (int i = 0; i < subCount; i++)
+                {
+                    if (ws.ChoiceSubOptBuf[i].Kind != HotChoiceKind.None)
+                    {
+                        chosen = ws.ChoiceSubOptBuf[i];
+                        break;
+                    }
+                }
+            }
+
+            pfx.Selections[pfx.Count++] = chosen;
+        }
+    }
+
+    /// <summary>
+    /// Guarantees that a truncated <see cref="HotActionKind.TurnSetup"/> choice selection retains at
+    /// least one surviving ongoing continuation (preferring a same-turn <c>Play</c>-phase branch) when
+    /// an unsatisfied hard potion constraint is active and such a branch exists in <paramref name="resolved"/>.
+    /// </summary>
+    private static void EnsureTurnSetupPlayContinuationSelected(
+        HotResolvedChoice[] resolved,
+        int resolvedCount,
+        int parentTurn,
+        int cap,
+        Span<int> selectedIndices,
+        ref int selectedCount)
+    {
+        for (int i = 0; i < selectedCount; i++)
+        {
+            if (IsSurvivingOngoing(in resolved[selectedIndices[i]].Summary))
+                return;
+        }
+
+        int bestIdx = -1;
+        bool bestSameTurn = false;
+        long bestScore = long.MinValue;
+        int bestHpLost = int.MaxValue;
+
+        for (int i = 0; i < resolvedCount; i++)
+        {
+            ref readonly HotResolvedChoice c = ref resolved[i];
+            if (!IsSurvivingOngoing(in c.Summary))
+                continue;
+
+            bool sameTurn = c.Summary.Turn == parentTurn;
+            if (bestIdx < 0
+                || (sameTurn && !bestSameTurn)
+                || (sameTurn == bestSameTurn
+                    && (c.Eval.Score > bestScore
+                        || (c.Eval.Score == bestScore && c.Summary.HpLost < bestHpLost))))
+            {
+                bestIdx = i;
+                bestSameTurn = sameTurn;
+                bestScore = c.Eval.Score;
+                bestHpLost = c.Summary.HpLost;
+            }
+        }
+
+        if (bestIdx < 0)
+            return;
+
+        if (selectedCount < cap)
+            selectedIndices[selectedCount++] = bestIdx;
+        else if (selectedCount > 0)
+            selectedIndices[selectedCount - 1] = bestIdx;
+    }
+
+    internal static byte DetectAutoPotionDelta(
         in CombatHotState before,
         in CombatHotState after,
         byte explicitPotionDelta)
@@ -4562,6 +5877,7 @@ internal sealed class HotParallelExpander : IDisposable
         {
             _workspaces[w].Scratch.OmitMonsterLogOverflow = omitForSearch;
             _workspaces[w].ChoiceProbeScratch.OmitMonsterLogOverflow = omitForProbe;
+            _workspaces[w].ForcedEndTurnScratch.OmitMonsterLogOverflow = omitForSearch;
             _workspaces[w].SharedProbeCacheView = _sharedProbeCache;
             _workspaces[w].PolicyFingerprint = policyFp;
             _workspaces[w].MeasurePhasePerformance = MeasurePhasePerformance;
@@ -4580,11 +5896,13 @@ internal sealed class HotParallelExpander : IDisposable
             _parentOwner[p] = index;
             _parentSliceStart[p] = ws.StagedChildCount;
             _parentProbeStart[p] = ws.PendingProbeCount;
+            _parentForcedBoundStart[p] = ws.PendingForcedBoundCount;
             ws.BeginParent();
             ExpandSingleParent(ws, _jobParents[p], _jobNodes, _jobStates, _jobRules,
                 in _jobPolicy, in _jobLookup, _jobPotionCosts, in _jobConfig, in _jobIncumbent);
             _parentSliceCount[p] = ws.StagedChildCount - _parentSliceStart[p];
             _parentProbeCount[p] = ws.PendingProbeCount - _parentProbeStart[p];
+            _parentForcedBoundCount[p] = ws.PendingForcedBoundCount - _parentForcedBoundStart[p];
         }
         ws.WaveAllocatedBytes = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
     }
@@ -4618,6 +5936,8 @@ internal sealed class HotParallelExpander : IDisposable
         _parentSliceCount = new int[next];
         _parentProbeStart = new int[next];
         _parentProbeCount = new int[next];
+        _parentForcedBoundStart = new int[next];
+        _parentForcedBoundCount = new int[next];
         _parentMapCapacity = next;
     }
 
@@ -4627,6 +5947,7 @@ internal sealed class HotParallelExpander : IDisposable
             return;
         _disposed = true;
         Workers.Dispose();
+        _forcedEndTurnCache?.Dispose();
         for (int i = 0; i < _workspaces.Length; i++)
             _workspaces[i].Dispose();
     }
@@ -4691,6 +6012,7 @@ internal sealed class HotSearchWorkers : IDisposable
 
     private void Work(int index)
     {
+        HotCombatEngine.WarmWorkerThreadStatics();
         int generation = 0;
         while (true)
         {

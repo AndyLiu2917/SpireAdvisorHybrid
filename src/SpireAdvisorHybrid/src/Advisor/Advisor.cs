@@ -29,6 +29,7 @@ public sealed class AdvisorLoop : IDisposable
     private readonly AdvisorClient _client;
     private readonly ManagedServer? _server;
     private readonly Hud _hud;
+    private readonly TopBarWinRate _topBarWinRate;
     private readonly SettingsPanel _settings;
     private readonly Highlighter _marks;
     private readonly AutoPlay _autoPlay;
@@ -76,6 +77,7 @@ public sealed class AdvisorLoop : IDisposable
     private ScanState _shownState;
     private string _contextLine = "";
     private JsonObject? _reply;
+    private double? _runPwin;
     private double _encodeMs;
 
     // ---- the previous ASKED decision, until the action taken there is known ----
@@ -222,6 +224,7 @@ public sealed class AdvisorLoop : IDisposable
         _hybridCycleKey = ParseKeyOrDefault(cfg.HybridCycleKey, Key.F12);
         _hud = new Hud(root, cfg.HudScale, new Vector2(cfg.HudX, cfg.HudY), cfg.StartVisible, cfg.StartDetailed);
         _hud.SetKeysHint(cfg.DetailKey, cfg.ToggleKey, cfg.SettingsKey);
+        _topBarWinRate = new TopBarWinRate(cfg.ShowTopbarWinrate);
         _marks = new Highlighter(root, cfg.HudScale) { Enabled = cfg.HighlightEnabled };
         _settings = new SettingsPanel(
             root,
@@ -262,6 +265,8 @@ public sealed class AdvisorLoop : IDisposable
             _autoPlay.ApplyConfig(_cfg);
             _hybrid.OnConfigChanged();
             _marks.Enabled = _cfg.HighlightEnabled;
+            _topBarWinRate.Enabled = _cfg.ShowTopbarWinrate;
+            _topBarWinRate.Sync(IsInSoloRun());
             _lastMarked = -1;
             _nextScan = 0;
             RefreshBackgroundGuard();
@@ -288,6 +293,7 @@ public sealed class AdvisorLoop : IDisposable
     {
         RestoreTimeScale();
         try { _hybrid.Dispose(); } catch { }
+        try { _topBarWinRate.Dispose(); } catch { }
         try { _client.Dispose(); } catch { }
     }
 
@@ -328,6 +334,17 @@ public sealed class AdvisorLoop : IDisposable
         _timeScaleBoosted = false;
     }
 
+    private bool IsInSoloRun()
+    {
+        RunManager? rm = RunManager.Instance;
+        if (rm == null || !rm.IsInProgress)
+        {
+            return false;
+        }
+        RunState? state = rm.DebugOnlyGetState();
+        return state != null && state.Players.Count == 1;
+    }
+
     private void RefreshBackgroundGuard()
     {
         BackgroundGuard.SetActive(_cfg.BackgroundKeepAlive && (_autoPlay.Enabled || _autoPlay.CombatAutoEnabled));
@@ -362,6 +379,12 @@ public sealed class AdvisorLoop : IDisposable
                 ConnectionStatus(null);
                 Render();
             }
+            if (!_client.Connected && _runPwin.HasValue)
+            {
+                _runPwin = null;
+                _topBarWinRate.SetWinRate(null);
+            }
+            _topBarWinRate.Sync(IsInSoloRun());
             if (now >= _nextScan)
             {
                 bool instantCombat = IsCombatAutoActiveNow()
@@ -725,6 +748,8 @@ public sealed class AdvisorLoop : IDisposable
                 }
                 _lastHash = 0;
                 _reply = null;
+                _runPwin = null;
+                _topBarWinRate.SetWinRate(null);
                 _askedOpen = false;
                 _prevAction = -1;
                 _nextScan = 0;
@@ -954,6 +979,8 @@ public sealed class AdvisorLoop : IDisposable
         _lastHash = 0;
         _shownSerial = -1;
         _reply = null;
+        _runPwin = null;
+        _topBarWinRate.SetWinRate(null);
         _shownActions.Clear();
         _shownLabels.Clear();
         _shownPicked.Clear();
@@ -1557,7 +1584,13 @@ public sealed class AdvisorLoop : IDisposable
         if (spireNetReply != null)
         {
             bool inCombatNet = spireNetReply["hp_pred"] != null && spireNetReply["hp_pred"]!.GetValueKind() != System.Text.Json.JsonValueKind.Null;
-            _hud.SetMetrics(Num(spireNetReply["pwin"]), Num(spireNetReply["value"]), inCombatNet ? Num(spireNetReply["hp_pred"]) : null, Num(spireNetReply["floors_pred"]),
+            double? pwin = Num(spireNetReply["pwin"]);
+            if (pwin.HasValue)
+            {
+                _runPwin = pwin;
+                _topBarWinRate.SetWinRate(_runPwin);
+            }
+            _hud.SetMetrics(pwin, Num(spireNetReply["value"]), inCombatNet ? Num(spireNetReply["hp_pred"]) : null, Num(spireNetReply["floors_pred"]),
                 Num(spireNetReply["infer_ms"]) + _encodeMs);
         }
 

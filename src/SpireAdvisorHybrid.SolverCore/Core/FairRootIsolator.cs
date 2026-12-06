@@ -1,7 +1,7 @@
 using System;
 using SpireAdvisorHybrid.Vendor.CombatSolver.HotKernel;
 
-namespace SpireAdvisorHybrid.SolverCore;
+namespace SpireAdvisorHybrid.Vendor.CombatSolver.Bridge;
 
 /// <summary>
 /// 严格公平口径（Fair Mode）隔离变换器（移植自 012-FIX01）：

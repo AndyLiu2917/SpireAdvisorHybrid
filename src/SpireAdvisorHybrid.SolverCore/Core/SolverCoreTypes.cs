@@ -3,10 +3,10 @@ using System.Collections.Generic;
 using SpireAdvisorHybrid.Vendor.CombatSolver;
 using SpireAdvisorHybrid.Vendor.CombatSolver.HotKernel;
 
-namespace SpireAdvisorHybrid.SolverCore;
+namespace SpireAdvisorHybrid.Vendor.CombatSolver.Bridge;
 
 /// <summary>混合战斗路由模式。</summary>
-public enum HybridRouteMode
+internal enum HybridRouteMode
 {
     Off = 0,
     NormalElite = 1,
@@ -14,28 +14,28 @@ public enum HybridRouteMode
 }
 
 /// <summary>信息口径模式（Oracle 实机等效 / Fair 公平去天眼）。</summary>
-public enum HybridInfoMode
+internal enum HybridInfoMode
 {
     Oracle = 0,
     Fair = 1,
 }
 
 /// <summary>按房型动态药水策略预设。</summary>
-public enum HybridPotionPolicyMode
+internal enum HybridPotionPolicyMode
 {
     ProtectNonBoss = 0,
     DefaultSmart = 1,
 }
 
 /// <summary>求解搜索模式：SingleBeam=极速单束，Portfolio=原版满血多路组合深搜（Anytime Portfolio + 自适应加宽 + LNS）。</summary>
-public enum HybridSearchMode
+internal enum HybridSearchMode
 {
     SingleBeam = 0,
     Portfolio = 1,
 }
 
 /// <summary>抽牌堆五段公开知识计数（供 Fair 模式在不依赖 SpireHost.Driver 的情况下复用）。</summary>
-public readonly record struct DrawPileKnowledgeCounts(
+internal readonly record struct DrawPileKnowledgeCounts(
     int TopExact,
     int TopUnordered,
     int BottomUnordered,
@@ -47,7 +47,7 @@ public readonly record struct DrawPileKnowledgeCounts(
 }
 
 /// <summary>实机求解器配置参数。</summary>
-public sealed class LiveSolverOptions
+internal sealed class LiveSolverOptions
 {
     public HybridRouteMode RouteMode { get; init; } = HybridRouteMode.All;
     public HybridInfoMode InfoMode { get; init; } = HybridInfoMode.Oracle;
@@ -98,7 +98,7 @@ public sealed class LiveSolverOptions
 }
 
 /// <summary>纯值化的药水动作候选，用于零游戏依赖的映射与单测验证。</summary>
-public readonly record struct PotionActionCandidate(
+internal readonly record struct PotionActionCandidate(
     bool IsUsePotion,
     int Slot,
     string? PotionId,
@@ -108,7 +108,7 @@ public readonly record struct PotionActionCandidate(
     uint? TargetCombatId);
 
 /// <summary>012-FIX01 药水动作目标精确映射器（支持无目标 / 自身目标 / 敌方精确 CombatId，错目标 Fail-Closed）。</summary>
-public static class UsePotionActionMapper
+internal static class UsePotionActionMapper
 {
     public static bool PotionTargetMatchesCore(
         uint? planTargetCombatId,

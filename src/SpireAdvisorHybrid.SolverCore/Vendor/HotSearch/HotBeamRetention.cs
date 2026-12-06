@@ -25,6 +25,7 @@ internal sealed class HotBeamRetention : IDisposable
 {
     public const int MaxActionsPerTurn = 64;
     public const int MaxPotionBuckets = 4; // 0, 1, 2, 3+
+    internal const int MaxTurnSetupProtectedGroups = 4;
     private const int PerNicheParetoTopK = 32;
     private const int NicheSlotCount = 7; // 0=Primary, 1=Survival, 2=Tempo, 3=BoardInvestment, 4=Optionality, 5=PureRollout, 6=Strategy
     private const int MaxDistinctPotionSignatures = 16;
@@ -38,6 +39,7 @@ internal sealed class HotBeamRetention : IDisposable
     }
 
     private int[] _bucketBuffer;
+    private int[] _setupGroupBuffer = [];
     private int[] _scratchIndices;
     private int[] _selectedLocalIndices;
     private PrimarySortKey[] _sortKeys;
@@ -54,6 +56,10 @@ internal sealed class HotBeamRetention : IDisposable
     private ulong[] _heapSigKeys;
     private byte[] _heapSigCounts;
     private int[] _heapSigWorstIdx;
+    private readonly int[] _turnSetupGroupRoots = new int[MaxTurnSetupProtectedGroups];
+    private int _turnSetupRootNodeId = -1;
+    private int _turnSetupGroupCount;
+    private int _turnSetupMaxProtectedTurnLayer;
     private int _capacity;
     private int _sigCapacity;
     private bool _disposed;
@@ -124,6 +130,66 @@ internal sealed class HotBeamRetention : IDisposable
     /// </summary>
     public bool BaseScoreOnly { get; set; }
 
+    /// <summary>
+    /// Registers a small set of Depth-0 TurnSetup root branches (2..4 options, e.g. KnowledgeDemon
+    /// Dominion Sloth vs Amnesia or Toolbox 3-pick) so early-turn shared-beam pruning gives every
+    /// active setup regime a guaranteed stratified floor + MAP-Elites diversity through midgame.
+    /// Zero changes to <see cref="HotSearchNode"/> layout; zero overhead when inactive.
+    /// </summary>
+    public void SetTurnSetupGroups(int rootNodeId, ReadOnlySpan<int> depth1GroupRoots, int maxProtectedTurnLayer = 3)
+    {
+        if (rootNodeId < 0 || depth1GroupRoots.Length < 2 || depth1GroupRoots.Length > MaxTurnSetupProtectedGroups)
+        {
+            ClearTurnSetupGroups();
+            return;
+        }
+        _turnSetupRootNodeId = rootNodeId;
+        _turnSetupGroupCount = depth1GroupRoots.Length;
+        _turnSetupMaxProtectedTurnLayer = Math.Max(0, maxProtectedTurnLayer);
+        for (int i = 0; i < depth1GroupRoots.Length; i++)
+            _turnSetupGroupRoots[i] = depth1GroupRoots[i];
+    }
+
+    public void ClearTurnSetupGroups()
+    {
+        _turnSetupRootNodeId = -1;
+        _turnSetupGroupCount = 0;
+        _turnSetupMaxProtectedTurnLayer = 0;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private int ResolveTurnSetupGroupIndex(int nodeId, HotNodeArena arena)
+    {
+        int cur = nodeId;
+        int rootId = _turnSetupRootNodeId;
+        int guard = 0;
+        while (cur >= 0 && cur != rootId && guard < 256)
+        {
+            ref readonly HotSearchNode node = ref arena.GetRef(cur);
+            if (node.ParentId == rootId)
+            {
+                for (int g = 0; g < _turnSetupGroupCount; g++)
+                {
+                    if (_turnSetupGroupRoots[g] == cur)
+                        return g;
+                }
+                return 0;
+            }
+            cur = node.ParentId;
+            guard++;
+        }
+        return 0;
+    }
+
+    private void EnsureSetupGroupBuffer(int required)
+    {
+        if (_setupGroupBuffer.Length >= required)
+            return;
+        if (_setupGroupBuffer.Length > 0)
+            ArrayPool<int>.Shared.Return(_setupGroupBuffer, clearArray: false);
+        _setupGroupBuffer = ArrayPool<int>.Shared.Rent(Math.Max(required, 256));
+    }
+
     public int PruneLayer(
         ReadOnlySpan<int> candidates,
         HotNodeArena arena,
@@ -182,6 +248,208 @@ internal sealed class HotBeamRetention : IDisposable
         }
 
         bool preserveTheft = policy.TheftPolicy == SolverTheftPolicy.PreserveResources;
+        if (_turnSetupGroupCount >= 2
+            && turnLayer <= _turnSetupMaxProtectedTurnLayer
+            && !BaseScoreOnly
+            && limit >= _turnSetupGroupCount * 2)
+        {
+            return PruneLayerTurnSetupStratified(
+                candidates,
+                arena,
+                limit,
+                output,
+                in policy,
+                isTurnBoundary,
+                preferPotionBuckets,
+                useRolloutScores,
+                turnLayer,
+                allowDeathSaveRescue,
+                protectBossOffense,
+                isPreRolloutShortlist,
+                preserveTheft);
+        }
+
+        return PruneLayerCore(
+            candidates,
+            arena,
+            limit,
+            output,
+            in policy,
+            isTurnBoundary,
+            preferPotionBuckets,
+            useRolloutScores,
+            turnLayer,
+            allowDeathSaveRescue,
+            protectBossOffense,
+            isPreRolloutShortlist,
+            preserveTheft);
+    }
+
+    private int PruneLayerTurnSetupStratified(
+        ReadOnlySpan<int> candidates,
+        HotNodeArena arena,
+        int limit,
+        Span<int> output,
+        in HotSearchPolicy policy,
+        bool isTurnBoundary,
+        bool preferPotionBuckets,
+        bool useRolloutScores,
+        int turnLayer,
+        bool allowDeathSaveRescue,
+        bool protectBossOffense,
+        bool isPreRolloutShortlist,
+        bool preserveTheft)
+    {
+        int n = candidates.Length;
+        int groupCount = _turnSetupGroupCount;
+        Span<int> counts = stackalloc int[MaxTurnSetupProtectedGroups];
+        counts.Clear();
+        for (int i = 0; i < n; i++)
+            counts[ResolveTurnSetupGroupIndex(candidates[i], arena)]++;
+
+        int activeGroups = 0;
+        for (int g = 0; g < groupCount; g++)
+        {
+            if (counts[g] > 0)
+                activeGroups++;
+        }
+
+        if (activeGroups < 2)
+        {
+            return PruneLayerCore(
+                candidates,
+                arena,
+                limit,
+                output,
+                in policy,
+                isTurnBoundary,
+                preferPotionBuckets,
+                useRolloutScores,
+                turnLayer,
+                allowDeathSaveRescue,
+                protectBossOffense,
+                isPreRolloutShortlist,
+                preserveTheft);
+        }
+
+        EnsureSetupGroupBuffer(n);
+        EnsureCapacity(Math.Max(n, limit + PerNicheParetoTopK), limit);
+
+        Span<int> starts = stackalloc int[MaxTurnSetupProtectedGroups];
+        Span<int> write = stackalloc int[MaxTurnSetupProtectedGroups];
+        int offset = 0;
+        for (int g = 0; g < groupCount; g++)
+        {
+            starts[g] = offset;
+            write[g] = offset;
+            offset += counts[g];
+        }
+
+        for (int i = 0; i < n; i++)
+        {
+            int nodeId = candidates[i];
+            int g = ResolveTurnSetupGroupIndex(nodeId, arena);
+            _setupGroupBuffer[write[g]++] = nodeId;
+        }
+
+        for (int g = 0; g < groupCount; g++)
+        {
+            int c = counts[g];
+            if (c > 1)
+                SortByPrimaryScoreDeterministic(_setupGroupBuffer.AsSpan(starts[g], c), arena, useRolloutScores, preserveTheft);
+        }
+
+        // Protected floor (80% split evenly across active TurnSetup branches) + 20% global PrimaryScore merit
+        // so early static score skew (e.g. SlothPower vs AmnesiaPower) never starves a branch's MAP-Elites tree.
+        Span<int> quotas = stackalloc int[MaxTurnSetupProtectedGroups];
+        quotas.Clear();
+        int baseFloor = Math.Max(1, (limit * 80) / (100 * activeGroups));
+        int assigned = 0;
+        for (int g = 0; g < groupCount; g++)
+        {
+            if (counts[g] == 0)
+                continue;
+            int take = Math.Min(counts[g], baseFloor);
+            quotas[g] = take;
+            assigned += take;
+        }
+
+        PrimaryScoreNodeComparer meritComparer = new(arena, useRolloutScores, preserveTheft);
+        int remaining = limit - assigned;
+        while (remaining > 0)
+        {
+            int bestG = -1;
+            int bestNodeId = -1;
+            for (int g = 0; g < groupCount; g++)
+            {
+                int q = quotas[g];
+                if (q >= counts[g])
+                    continue;
+                int candId = _setupGroupBuffer[starts[g] + q];
+                if (bestG < 0 || meritComparer.Compare(candId, bestNodeId) < 0)
+                {
+                    bestG = g;
+                    bestNodeId = candId;
+                }
+            }
+            if (bestG < 0)
+                break;
+            quotas[bestG]++;
+            remaining--;
+        }
+
+        int totalSelected = 0;
+        for (int g = 0; g < groupCount; g++)
+        {
+            int c = counts[g];
+            int q = quotas[g];
+            if (c == 0 || q <= 0)
+                continue;
+            ReadOnlySpan<int> groupSlice = _setupGroupBuffer.AsSpan(starts[g], c);
+            if (c <= q)
+            {
+                groupSlice.CopyTo(output[totalSelected..]);
+                totalSelected += c;
+            }
+            else
+            {
+                totalSelected += PruneLayerCore(
+                    groupSlice,
+                    arena,
+                    q,
+                    output[totalSelected..],
+                    in policy,
+                    isTurnBoundary,
+                    preferPotionBuckets,
+                    useRolloutScores,
+                    turnLayer,
+                    allowDeathSaveRescue,
+                    protectBossOffense,
+                    isPreRolloutShortlist,
+                    preserveTheft);
+            }
+        }
+
+        SortByPrimaryScoreDeterministic(output[..totalSelected], arena, useRolloutScores, preserveTheft);
+        return totalSelected;
+    }
+
+    private int PruneLayerCore(
+        ReadOnlySpan<int> candidates,
+        HotNodeArena arena,
+        int limit,
+        Span<int> output,
+        in HotSearchPolicy policy,
+        bool isTurnBoundary,
+        bool preferPotionBuckets,
+        bool useRolloutScores,
+        int turnLayer,
+        bool allowDeathSaveRescue,
+        bool protectBossOffense,
+        bool isPreRolloutShortlist,
+        bool preserveTheft)
+    {
+        int n = candidates.Length;
         EnsureCapacity(Math.Max(n, limit + PerNicheParetoTopK), limit);
 
         // 1. Single-pass counting sort bucketing by policy-aware paid/forced potion count (0, 1, 2, 3+) — ZERO LINQ GroupBy.
@@ -621,6 +889,7 @@ internal sealed class HotBeamRetention : IDisposable
         bool hasRelic = policy.HasRelicTargets;
         bool hasAnyStrategy = policy.HasAnyStrategyTargets;
         bool preserveTheft = policy.TheftPolicy == SolverTheftPolicy.PreserveResources;
+        bool preserveEnergy = policy.HasEnergyCarryoverRelic;
         ushort forcedPotionSlotMask = policy.ForcedPotionSlotMask;
         bool requireExplicitPotion = policy.InitialPlayerMaxHp > 0
             && policy.EffectivePotionPolicy == SolverPotionPolicy.RequireAtLeastOne;
@@ -1162,7 +1431,7 @@ internal sealed class HotBeamRetention : IDisposable
                 selectedLocalIdx[selectedCount..],
                 nichePareto.Slice(4 * PerNicheParetoTopK, PerNicheParetoTopK),
                 out nicheParetoCounts[4],
-                new OptionalityComparer(useRolloutScores, isTurnBoundary, preserveTheft, hpCtx));
+                new OptionalityComparer(useRolloutScores, isTurnBoundary, preserveTheft, preserveEnergy, hpCtx));
         }
 
         // Niche 5b — True Full-Pool Pareto scanning top-32 from EACH niche (round-robin interleaved so
@@ -1228,6 +1497,7 @@ internal sealed class HotBeamRetention : IDisposable
                         useRolloutScores,
                         allowDeathSaveRescue,
                         preserveTheft,
+                        preserveEnergy,
                         forcedPotionSlotMask,
                         requireExplicitPotion,
                         hasPureGrowth,
@@ -1500,13 +1770,14 @@ internal sealed class HotBeamRetention : IDisposable
         bool useRolloutScores,
         bool isTurnBoundary,
         bool preserveTheft,
+        bool preserveEnergy,
         HpEvalContext hpCtx) : INodeRankComparer
     {
         private readonly HpEvalContext _hpCtx = hpCtx;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public int Compare(in HotSearchNode a, in HotSearchNode b)
-            => CompareOptionality(in a, in b, useRolloutScores, isTurnBoundary, preserveTheft, in _hpCtx);
+            => CompareOptionality(in a, in b, useRolloutScores, isTurnBoundary, preserveTheft, preserveEnergy, in _hpCtx);
     }
 
     private readonly struct PureRolloutComparer(bool useRolloutScores, bool preserveTheft) : INodeRankComparer
@@ -2148,6 +2419,7 @@ internal sealed class HotBeamRetention : IDisposable
         bool useRolloutScores,
         bool isTurnBoundary,
         bool preserveTheft,
+        bool preserveEnergy,
         in HpEvalContext hpCtx)
     {
         int cmp = a.DeathSaveUseCount.CompareTo(b.DeathSaveUseCount);
@@ -2161,10 +2433,18 @@ internal sealed class HotBeamRetention : IDisposable
         }
         if (!isTurnBoundary)
         {
-            int aCombo = a.OptionalityScore + a.PlayableHandCount + Math.Min((int)a.Energy, 6);
-            int bCombo = b.OptionalityScore + b.PlayableHandCount + Math.Min((int)b.Energy, 6);
+            int energyCap = preserveEnergy ? 12 : 6;
+            int aCombo = a.OptionalityScore + a.PlayableHandCount + Math.Min((int)a.Energy, energyCap);
+            int bCombo = b.OptionalityScore + b.PlayableHandCount + Math.Min((int)b.Energy, energyCap);
             int comboCmp = bCombo.CompareTo(aCombo);
             if (comboCmp != 0) return comboCmp;
+        }
+        else if (preserveEnergy)
+        {
+            int aCarry = a.OptionalityScore + Math.Min((int)a.Energy, 12) * 2;
+            int bCarry = b.OptionalityScore + Math.Min((int)b.Energy, 12) * 2;
+            int carryCmp = bCarry.CompareTo(aCarry);
+            if (carryCmp != 0) return carryCmp;
         }
         cmp = b.OptionalityScore.CompareTo(a.OptionalityScore);
         if (cmp != 0) return cmp;
@@ -2255,6 +2535,7 @@ internal sealed class HotBeamRetention : IDisposable
         bool useRolloutScores,
         bool allowDeathSaveRescue,
         bool preserveTheft,
+        bool preserveEnergy,
         ushort forcedPotionSlotMask,
         bool requireExplicitPotion,
         bool hasPureGrowthTargets,
@@ -2270,7 +2551,7 @@ internal sealed class HotBeamRetention : IDisposable
             ref readonly HotSearchNode other = ref localNodes[selectedLocalIndices[s]];
             if (DominatesCandidate(
                 in other, in candidate, candNetLoss, candRem, candPrimary,
-                useRolloutScores, allowDeathSaveRescue, preserveTheft, forcedPotionSlotMask, requireExplicitPotion,
+                useRolloutScores, allowDeathSaveRescue, preserveTheft, preserveEnergy, forcedPotionSlotMask, requireExplicitPotion,
                 hasPureGrowthTargets, hasRelicTargets, in hpCtx))
             {
                 return true;
@@ -2290,7 +2571,7 @@ internal sealed class HotBeamRetention : IDisposable
             ref readonly HotSearchNode other = ref localNodes[otherIdx];
             if (DominatesCandidate(
                 in other, in candidate, candNetLoss, candRem, candPrimary,
-                useRolloutScores, allowDeathSaveRescue, preserveTheft, forcedPotionSlotMask, requireExplicitPotion,
+                useRolloutScores, allowDeathSaveRescue, preserveTheft, preserveEnergy, forcedPotionSlotMask, requireExplicitPotion,
                 hasPureGrowthTargets, hasRelicTargets, in hpCtx))
             {
                 return true;
@@ -2310,6 +2591,7 @@ internal sealed class HotBeamRetention : IDisposable
         bool useRolloutScores,
         bool allowDeathSaveRescue,
         bool preserveTheft,
+        bool preserveEnergy,
         ushort forcedPotionSlotMask,
         bool requireExplicitPotion,
         bool hasPureGrowthTargets,
@@ -2369,6 +2651,14 @@ internal sealed class HotBeamRetention : IDisposable
             if (candidate.ExplicitPotionCount > 0 && other.ExplicitPotionCount == 0)
                 return false;
             if (other.ExplicitPotionCount > 0 && candidate.ExplicitPotionCount == 0)
+                strictlyBetterSpecial = true;
+        }
+
+        if (preserveEnergy)
+        {
+            if (other.Energy < candidate.Energy)
+                return false;
+            if (other.Energy > candidate.Energy)
                 strictlyBetterSpecial = true;
         }
 
@@ -2998,6 +3288,11 @@ internal sealed class HotBeamRetention : IDisposable
         {
             ArrayPool<int>.Shared.Return(_bucketBuffer, clearArray: false);
             _bucketBuffer = [];
+        }
+        if (_setupGroupBuffer.Length > 0)
+        {
+            ArrayPool<int>.Shared.Return(_setupGroupBuffer, clearArray: false);
+            _setupGroupBuffer = [];
         }
         if (_scratchIndices.Length > 0)
         {

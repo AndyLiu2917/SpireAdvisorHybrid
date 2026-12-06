@@ -34,6 +34,7 @@ if ([string]::IsNullOrWhiteSpace($GameModsRoot)) {
     }
 }
 
+$GameModsRoot = [IO.Path]::GetFullPath($GameModsRoot).TrimEnd('\', '/')
 $targetDir = Join-Path $GameModsRoot "SpireAdvisorHybrid"
 $protectedOriginalDir = Join-Path $GameModsRoot "SpireAdvisor"
 
@@ -47,23 +48,56 @@ if ($normTarget.Equals($normProtected, [System.StringComparison]::OrdinalIgnoreC
 if (-not (Test-Path -LiteralPath $SourceDistDir)) {
     throw "源构建包不存在，请先运行 .\scripts\Build-Release.ps1：$SourceDistDir"
 }
-New-Item -ItemType Directory -Path $GameModsRoot -Force | Out-Null
+$required = @("spire_advisor_hybrid.manifest.json", "spire_advisor_hybrid.dll", "SpireAdvisorHybrid.SolverCore.dll")
+foreach ($file in $required) {
+    if (!(Test-Path -LiteralPath (Join-Path $SourceDistDir $file) -PathType Leaf)) {
+        throw "构建包缺少文件 $file"
+    }
+}
 
 $backupConfig = $null
 $existingConfigPath = Join-Path $targetDir "spire_advisor_hybrid.json"
 if ($PreserveExistingConfig -and (Test-Path -LiteralPath $existingConfigPath)) {
-    $backupConfig = Get-Content -LiteralPath $existingConfigPath -Raw -Encoding UTF8
+    $backupConfig = [IO.File]::ReadAllBytes($existingConfigPath)
 }
 
 if ($PSCmdlet.ShouldProcess($targetDir, "安装独立 Mod SpireAdvisorHybrid（不触碰 mods\SpireAdvisor）")) {
-    if (Test-Path -LiteralPath $targetDir) {
-        Remove-Item -LiteralPath $targetDir -Recurse -Force
+    if (Get-Process -Name SlayTheSpire2 -ErrorAction SilentlyContinue) {
+        throw "请关闭游戏后再安装。"
     }
-    New-Item -ItemType Directory -Path $targetDir -Force | Out-Null
-    Copy-Item -Path (Join-Path $SourceDistDir "*") -Destination $targetDir -Recurse -Force
-
+    New-Item -ItemType Directory -Path $GameModsRoot -Force | Out-Null
+    $gameDir = Split-Path -Parent $GameModsRoot
+    $stage = Join-Path $gameDir ("SpireAdvisorHybrid.stage-" + [guid]::NewGuid().ToString('N'))
+    $oldMod = $null
+    if (Test-Path -LiteralPath $targetDir) {
+        $resolved = (Resolve-Path -LiteralPath $targetDir).Path
+        if ($resolved -ne $normTarget -or
+            (Get-Item -LiteralPath $resolved).Attributes -band [IO.FileAttributes]::ReparsePoint -or
+            (Get-Item -LiteralPath (Split-Path -Parent $resolved)).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw "不支持链接形式的游戏 Mod 目录 $resolved"
+        }
+        $oldMod = Join-Path $gameDir ("SpireAdvisorHybrid.backup-" + [guid]::NewGuid().ToString('N'))
+    }
+    Copy-Item -LiteralPath $SourceDistDir -Destination $stage -Recurse
     if ($null -ne $backupConfig) {
-        Set-Content -LiteralPath $existingConfigPath -Value $backupConfig -Encoding UTF8
+        [IO.File]::WriteAllBytes((Join-Path $stage "spire_advisor_hybrid.json"), $backupConfig)
+    }
+    if (Get-Process -Name SlayTheSpire2 -ErrorAction SilentlyContinue) {
+        throw "游戏已启动，安装暂存于 $stage"
+    }
+    if ($oldMod) {
+        [IO.Directory]::Move($normTarget, $oldMod)
+    }
+    try {
+        [IO.Directory]::Move($stage, $normTarget)
+    } catch {
+        if ($oldMod) {
+            [IO.Directory]::Move($oldMod, $normTarget)
+        }
+        throw
+    }
+    if ($oldMod) {
+        Write-Host "旧安装已备份到 $oldMod"
     }
 
     Write-Host "[OK] 已安装 SpireAdvisorHybrid 到: $targetDir" -ForegroundColor Green

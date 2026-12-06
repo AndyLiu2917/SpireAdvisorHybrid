@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using SpireAdvisorHybrid.Vendor.CombatSolver;
 
-namespace SpireAdvisorHybrid.SolverCore;
+namespace SpireAdvisorHybrid.Vendor.CombatSolver.Bridge;
 
 /// <summary>纯值化的选牌动作条目（与 SpireHost.Driver 解耦）。</summary>
 internal enum CardSelectActionKind

@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.7.4-hybrid.1 (2026-12-06)
+
+- 同步 SpireAdvisor v1.7.4。新增原生顶栏胜率，可在 F11 开关，F8 隐藏主 HUD 后仍可显示。
+- 同步 CombatSolver v1.0.9 内核的剪枝、早停与规则修复，保留药水自身目标映射。
+- 清单 ID 改为 `spire_advisor_hybrid`。从旧版升级后，请在游戏 Mod 管理器重新启用 Hybrid。
+- 保留 SpireNet v2.1 兼容性，支持 SpireNet v2.2 标准模式权重。
+
 ## v1.7.3-hybrid.1 (2026-12-04)
 
 ### 融合上游 SpireAdvisor v1.7.3
